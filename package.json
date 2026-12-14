@@ -1,0 +1,17 @@
+{
+  "name": "agentboss",
+  "version": "0.0.1",
+  "description": "Meta-Agent Orchestrator CLI and local service",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}
