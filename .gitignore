@@ -1,8 +1,12 @@
 # Dependencies
 node_modules/
 
-# Build output
+# Build & test outputs
 dist/
+.test-dist/
+
+# AgentBoss runtime state
+.agentboss/
 
 # Environment variables
 .env
