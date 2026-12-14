@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`1 / 18`（已完成 Milestone 1，待启动 Milestone 2）
+> **当前进度**：`2 / 18`（已完成 Milestone 1–2，待启动 Milestone 3）
 
 ---
 
@@ -12,7 +12,7 @@
 - **交付范围**：`package.json`、`tsconfig.json`、`tsconfig.test.json`、`.gitignore`、最小健康自检测试。
 - **TDD 验收标准**：`pnpm run typecheck`、`pnpm run build`、`pnpm test` 全绿零警告，测试进程退出无残留句柄。
 
-### [ ] 待完成 · Milestone 2：核心协议 Schema 与强校验层（`TaskPacket` / `Receipt` / `BlindQaVerdict` / `DagPlan`）
+### [x] 已完成 · Milestone 2：核心协议 Schema 与强校验层（`TaskPacket` / `Receipt` / `BlindQaVerdict` / `DagPlan`）
 - **目标**：依据 `SPEC.md §4` 用 Zod 实现所有核心数据契约的运行时校验与 TypeScript 类型导出，硬编码封死 `Receipt.status` 禁止 `DONE`。
 - **交付范围**：`src/types/protocol.ts`、`tests/protocol.test.ts`。
 - **TDD 验收标准**：测试覆盖合法/非法 `TaskPacket`、超 500 Token 拦截、`Receipt` 提交 `DONE` 必报错、`DagPlan` 字段边界。
