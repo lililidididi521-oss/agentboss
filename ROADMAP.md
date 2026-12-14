@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`2 / 18`（已完成 Milestone 1–2，待启动 Milestone 3）
+> **当前进度**：`3 / 18`（已完成 Milestone 1–3，待启动 Milestone 4）
 
 ---
 
@@ -17,7 +17,7 @@
 - **交付范围**：`src/types/protocol.ts`、`tests/protocol.test.ts`。
 - **TDD 验收标准**：测试覆盖合法/非法 `TaskPacket`、超 500 Token 拦截、`Receipt` 提交 `DONE` 必报错、`DagPlan` 字段边界。
 
-### [ ] 待完成 · Milestone 3：配置加载器与三级模型路由中枢（Tier-0 / Tier-1 / Tier-2）
+### [x] 已完成 · Milestone 3：配置加载器与三级模型路由中枢（Tier-0 / Tier-1 / Tier-2）
 - **目标**：实现 `agentboss.config.yaml` 加载与合并、环境变量密钥解析、`init` 模板生成，以及 `Tier-0 / Tier-1 / Tier-2` 路由与失败自动升档策略。
 - **交付范围**：`src/config/config.ts`、`src/router/model-router.ts`、`tests/config-and-router.test.ts`。
 - **TDD 验收标准**：验证缺省配置回退、YAML 局部覆盖、Tier-1 失败自动升档至 Tier-2、关闭自动升档时保持原档位。
