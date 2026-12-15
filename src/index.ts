@@ -513,3 +513,20 @@ export {
   type MockWorkerScriptEntry,
   type ValidatedMockWorkerOutcome,
 } from './workers/mock-worker.js';
+
+export {
+  BUILT_IN_CLI_PRESETS,
+  CLI_WORKER_ERROR_CODES,
+  CliWorkerAdapter,
+  CliWorkerError,
+  CliWorkerErrorCodeSchema,
+  DEFAULT_CLI_PRESET_NAME,
+  DEFAULT_CLI_WORKER_ID,
+  buildCliInvocation,
+  buildCliTaskPrompt,
+  isCommandAvailable,
+  type BuildCliInvocationOptions,
+  type CliCommandInvocation,
+  type CliWorkerAdapterOptions,
+  type CliWorkerErrorCode,
+} from './workers/cli-worker.js';

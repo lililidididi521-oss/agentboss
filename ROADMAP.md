@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`11 / 18`（已完成 Milestone 1–11，待启动 Milestone 12）
+> **当前进度**：`12 / 18`（已完成 Milestone 1–12，待启动 Milestone 13）
 
 ---
 
@@ -70,7 +70,7 @@
 - **交付范围**：`src/workers/adapter.ts`、`src/workers/api-worker.ts`、`src/workers/mock-worker.ts`、`tests/api-worker.test.ts`。
 - **TDD 验收标准**：通过 Mock LLM 驱动完整多轮工具调用、验证工具越权拦截、预算超限中止、重复报错触发 `LoopBreaker`、返回合法 `Receipt`。
 
-### [ ] 待完成 · Milestone 12：外部 CLI 子代理适配器（`CliWorkerAdapter`）
+### [x] 已完成 · Milestone 12：外部 CLI 子代理适配器（`CliWorkerAdapter`）
 - **目标**：实现驱动外部 CLI 代理（`claude`/`codex`/`opencode`/自定义）的适配器，强制无头非交互参数、关闭 `stdin`、接入看门狗与磁盘日志隔离。
 - **交付范围**：`src/workers/cli-worker.ts`、`tests/cli-worker.test.ts`。
 - **TDD 验收标准**：通过真实子进程脚本模拟正常交工、交互弹窗挂起、超时失控与非零退出，验证产物指纹提取、日志仅落盘及看门狗准确强杀。
