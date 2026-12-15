@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`5 / 18`（已完成 Milestone 1–5，待启动 Milestone 6）
+> **当前进度**：`6 / 18`（已完成 Milestone 1–6，待启动 Milestone 7）
 
 ---
 
@@ -36,7 +36,7 @@
 
 ## Phase 2：并发防打架、看门狗与熔断器
 
-### [ ] 待完成 · Milestone 6：写范围锁与路径越界防线（`WriteScopeLockManager`）
+### [x] 已完成 · Milestone 6：写范围锁与路径越界防线（`WriteScopeLockManager`）
 - **目标**：实现 Glob/目录/文件级静态写范围交集检测、运行时互斥锁队列，以及防止越界写入和 `..` 目录穿越的路径安全校验。
 - **交付范围**：`src/concurrency/write-scope-lock.ts`、`tests/write-scope-lock.test.ts`。
 - **TDD 验收标准**：验证重叠路径（如 `src/a.ts` 与 `src/**`）必阻断并报告持有者、无交集路径可并行获取、释放后立即可重获、目录穿越必拒绝。
