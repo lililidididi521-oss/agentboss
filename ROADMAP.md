@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`13 / 18`（已完成 Milestone 1–13，待启动 Milestone 14）
+> **当前进度**：`14 / 18`（已完成 Milestone 1–14，待启动 Milestone 15）
 
 ---
 
@@ -84,7 +84,7 @@
 - **交付范围**：`src/verifier/script-gate.ts`、`src/verifier/blind-qa.ts`、`tests/verifier-gates.test.ts`。
 - **TDD 验收标准**：验证 Gate 1 全部规则类型与秒拒行为；验证 Gate 2 提示词构建器中**绝对不包含** Worker 摘要/日志，仅含标准、Gate 1 报告与产物切片。
 
-### [ ] 待完成 · Milestone 14：一次拆单器（Planner）与异常仲裁器（Arbitrator）
+### [x] 已完成 · Milestone 14：一次拆单器（Planner）与异常仲裁器（Arbitrator）
 - **目标**：实现初始目标拆解为无环 DAG（Kahn 拓扑环检测）及重试耗尽时的 Tier-2 异常仲裁器（严格限制每任务至多触发 1 次）。
 - **交付范围**：`src/planner/planner.ts`、`tests/planner-and-arbitrator.test.ts`。
 - **TDD 验收标准**：验证合法 DAG 拆单解析、自环/多节点环检测必报错、缺失依赖必报错、异常仲裁三种裁决（升档重试/指导重试/中止熔断）正确解析。
