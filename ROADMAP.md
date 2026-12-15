@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`6 / 18`（已完成 Milestone 1–6，待启动 Milestone 7）
+> **当前进度**：`7 / 18`（已完成 Milestone 1–7，待启动 Milestone 8）
 
 ---
 
@@ -41,7 +41,7 @@
 - **交付范围**：`src/concurrency/write-scope-lock.ts`、`tests/write-scope-lock.test.ts`。
 - **TDD 验收标准**：验证重叠路径（如 `src/a.ts` 与 `src/**`）必阻断并报告持有者、无交集路径可并行获取、释放后立即可重获、目录穿越必拒绝。
 
-### [ ] 待完成 · Milestone 7：Git Worktree 物理隔离与串行安全合入器
+### [x] 已完成 · Milestone 7：Git Worktree 物理隔离与串行安全合入器
 - **目标**：实现代码任务并行 `git worktree` 创建、Diff 摘要提取、互斥串行 `git merge --no-ff` 合入、冲突自动 `merge --abort` 回滚与 `finally` 强制清理。
 - **交付范围**：`src/concurrency/git-worktree.ts`、`tests/git-worktree.test.ts`。
 - **TDD 验收标准**：在临时真实 Git 仓库中验证双任务并行改不同文件无损合入、改同一行冲突时干净回滚主分支无脏状态、清理后零残留目录与分支。
