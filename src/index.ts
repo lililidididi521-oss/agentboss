@@ -469,3 +469,47 @@ export {
   type WorkerToolboxOptions,
   type WriteFileArgs,
 } from './workers/tools.js';
+
+export {
+  DEFAULT_MAX_RECEIPT_ARTIFACTS,
+  MAX_RECEIPT_BLOCK_REASON_CHARS,
+  MAX_RECEIPT_SUMMARY_CHARS,
+  MAX_SKILL_INSTRUCTIONS_CHARS,
+  SkillPackSpecSchema,
+  WORKER_ADAPTER_REGISTRY_ERROR_CODES,
+  WorkerAdapterRegistry,
+  WorkerAdapterRegistryError,
+  WorkerAdapterRegistryErrorCodeSchema,
+  assertValidWorkerReceipt,
+  collectReceiptArtifacts,
+  truncateReceiptBlockReason,
+  truncateReceiptSummary,
+  type CollectReceiptArtifactsOptions,
+  type RegisterWorkerAdapterOptions,
+  type SkillPackSpec,
+  type SkillPackSpecInput,
+  type WorkerAdapter,
+  type WorkerAdapterHealth,
+  type WorkerAdapterRegistryErrorCode,
+  type WorkerExecutionContext,
+} from './workers/adapter.js';
+
+export {
+  ApiWorkerAdapter,
+  DEFAULT_API_WORKER_ID,
+  DEFAULT_API_WORKER_MAX_TOOL_OUTPUT_CHARS,
+  DEFAULT_API_WORKER_MAX_TURNS,
+  type ApiWorkerAdapterOptions,
+} from './workers/api-worker.js';
+
+export {
+  DEFAULT_MOCK_WORKER_ID,
+  MockWorkerAdapter,
+  MockWorkerOutcomeSchema,
+  type MockWorkerAdapterOptions,
+  type MockWorkerCallRecord,
+  type MockWorkerHandler,
+  type MockWorkerOutcome,
+  type MockWorkerScriptEntry,
+  type ValidatedMockWorkerOutcome,
+} from './workers/mock-worker.js';

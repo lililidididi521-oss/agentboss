@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`10 / 18`（已完成 Milestone 1–10，待启动 Milestone 11）
+> **当前进度**：`11 / 18`（已完成 Milestone 1–11，待启动 Milestone 12）
 
 ---
 
@@ -65,7 +65,7 @@
 - **交付范围**：`src/workers/tools.ts`、`src/workers/mcp-client.ts`、`tests/tools-and-mcp.test.ts`。
 - **TDD 验收标准**：验证工具写范围拦截、`run_command` 受看门狗保护、本地模拟 MCP Server 完成 `initialize`/`tools/list`/`tools/call` 且关闭后无子进程泄漏。
 
-### [ ] 待完成 · Milestone 11：原生 API 微代理适配器（`ApiWorkerAdapter`）与 Mock 适配器
+### [x] 已完成 · Milestone 11：原生 API 微代理适配器（`ApiWorkerAdapter`）与 Mock 适配器
 - **目标**：实现统一 `WorkerAdapter` 注册表、`ApiWorkerAdapter`（按 `Skill Pack` 最小装载工具、逐轮预算拦截、接入 `LoopBreaker`、落盘日志并输出 `Receipt`）及 `MockWorkerAdapter`。
 - **交付范围**：`src/workers/adapter.ts`、`src/workers/api-worker.ts`、`src/workers/mock-worker.ts`、`tests/api-worker.test.ts`。
 - **TDD 验收标准**：通过 Mock LLM 驱动完整多轮工具调用、验证工具越权拦截、预算超限中止、重复报错触发 `LoopBreaker`、返回合法 `Receipt`。
