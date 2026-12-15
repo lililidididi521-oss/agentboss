@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`7 / 18`（已完成 Milestone 1–7，待启动 Milestone 8）
+> **当前进度**：`8 / 18`（已完成 Milestone 1–8，待启动 Milestone 9）
 
 ---
 
@@ -46,7 +46,7 @@
 - **交付范围**：`src/concurrency/git-worktree.ts`、`tests/git-worktree.test.ts`。
 - **TDD 验收标准**：在临时真实 Git 仓库中验证双任务并行改不同文件无损合入、改同一行冲突时干净回滚主分支无脏状态、清理后零残留目录与分支。
 
-### [ ] 待完成 · Milestone 8：进程树看门狗与错误指纹熔断器
+### [x] 已完成 · Milestone 8：进程树看门狗与错误指纹熔断器
 - **目标**：实现 `runGuardedProcess`（关闭 `stdin`、硬超时、静默心跳超时、交互弹窗 `[y/N]` 实时猎杀、跨平台 Windows/POSIX 进程树强杀）及 `LoopBreaker`。
 - **交付范围**：`src/workers/watchdog.ts`、`tests/watchdog-and-loopbreaker.test.ts`。
 - **TDD 验收标准**：真实子进程测试验证弹窗秒杀、静默挂起秒杀、无限刷屏硬超时强杀、孙子进程无僵尸残留、`LoopBreaker` 连续 3 次同错必熔断。
