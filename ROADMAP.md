@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`9 / 18`（已完成 Milestone 1–9，待启动 Milestone 10）
+> **当前进度**：`10 / 18`（已完成 Milestone 1–10，待启动 Milestone 11）
 
 ---
 
@@ -60,7 +60,7 @@
 - **交付范围**：`src/llm/client.ts`、`tests/llm-client.test.ts`。
 - **TDD 验收标准**：基于本地模拟 HTTP 服务测试两种协议请求/响应解析、Tool Call 映射、Token/USD 计费、Markdown 代码块内 JSON 抽取及超时中断。
 
-### [ ] 待完成 · Milestone 10：最小内置工具箱与轻量 MCP Stdio 客户端
+### [x] 已完成 · Milestone 10：最小内置工具箱与轻量 MCP Stdio 客户端
 - **目标**：实现按白名单过滤的内置工具（`read_file`/`write_file`/`edit_file`/`list_dir`/`run_command`/`web_search`/`web_fetch`）与轻量 JSON-RPC 2.0 MCP Stdio 客户端。
 - **交付范围**：`src/workers/tools.ts`、`src/workers/mcp-client.ts`、`tests/tools-and-mcp.test.ts`。
 - **TDD 验收标准**：验证工具写范围拦截、`run_command` 受看门狗保护、本地模拟 MCP Server 完成 `initialize`/`tools/list`/`tools/call` 且关闭后无子进程泄漏。
