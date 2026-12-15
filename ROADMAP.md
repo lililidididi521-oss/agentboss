@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`12 / 18`（已完成 Milestone 1–12，待启动 Milestone 13）
+> **当前进度**：`13 / 18`（已完成 Milestone 1–13，待启动 Milestone 14）
 
 ---
 
@@ -79,7 +79,7 @@
 
 ## Phase 4：双层铁面验收、一次拆单与 0-Token 状态机总控
 
-### [ ] 待完成 · Milestone 13：双层铁面验收门禁（Gate 1 确定性校验 + Gate 2 只读盲审）
+### [x] 已完成 · Milestone 13：双层铁面验收门禁（Gate 1 确定性校验 + Gate 2 只读盲审）
 - **目标**：实现 Gate 1 0-Token 规则引擎（含文件/字节/JSON/CSV/正则/命令/外链存活）与 Gate 2 只读盲审微代理（信息隔离墙，绝不注入 Worker 日志与借口）。
 - **交付范围**：`src/verifier/script-gate.ts`、`src/verifier/blind-qa.ts`、`tests/verifier-gates.test.ts`。
 - **TDD 验收标准**：验证 Gate 1 全部规则类型与秒拒行为；验证 Gate 2 提示词构建器中**绝对不包含** Worker 摘要/日志，仅含标准、Gate 1 报告与产物切片。
