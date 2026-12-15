@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`4 / 18`（已完成 Milestone 1–4，待启动 Milestone 5）
+> **当前进度**：`5 / 18`（已完成 Milestone 1–5，待启动 Milestone 6）
 
 ---
 
@@ -27,7 +27,7 @@
 - **交付范围**：`src/ledger/budget-ledger.ts`、`tests/budget-ledger.test.ts`。
 - **TDD 验收标准**：验证单任务超 Token/USD 拦截、整单 `maxTotalUsd` 熔断、总控 0-Token 消耗独立统计精确无浮点漂移。
 
-### [ ] 待完成 · Milestone 5：文件系统黑板与外科手术上下文切片器（`< 500 Tokens`）
+### [x] 已完成 · Milestone 5：文件系统黑板与外科手术上下文切片器（`< 500 Tokens`）
 - **目标**：实现 `.agentboss/runs/<runId>/` 磁盘黑板（packets/receipts/logs/artifacts/state 持久化与 SHA-256 指纹）及确定性 `<500 Tokens` 切片器。
 - **交付范围**：`src/blackboard/workspace.ts`、`src/blackboard/slicer.ts`、`tests/blackboard-and-slicer.test.ts`。
 - **TDD 验收标准**：验证中英文 Token 保守估算、超长输入/驳回意见自动渐进裁剪至 `<= 500 Tokens`、原始日志仅落盘、SHA-256 指纹准确。
