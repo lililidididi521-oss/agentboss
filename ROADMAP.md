@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`3 / 18`（已完成 Milestone 1–3，待启动 Milestone 4）
+> **当前进度**：`4 / 18`（已完成 Milestone 1–4，待启动 Milestone 5）
 
 ---
 
@@ -22,7 +22,7 @@
 - **交付范围**：`src/config/config.ts`、`src/router/model-router.ts`、`tests/config-and-router.test.ts`。
 - **TDD 验收标准**：验证缺省配置回退、YAML 局部覆盖、Tier-1 失败自动升档至 Tier-2、关闭自动升档时保持原档位。
 
-### [ ] 待完成 · Milestone 4：Token 预算账本与实时成本追踪器
+### [x] 已完成 · Milestone 4：Token 预算账本与实时成本追踪器
 - **目标**：实现单任务与整单 Token/USD 记账账本（精确区分 Worker 消耗与总控 LLM 消耗），提供派单前预算预检与超支熔断判定。
 - **交付范围**：`src/ledger/budget-ledger.ts`、`tests/budget-ledger.test.ts`。
 - **TDD 验收标准**：验证单任务超 Token/USD 拦截、整单 `maxTotalUsd` 熔断、总控 0-Token 消耗独立统计精确无浮点漂移。
