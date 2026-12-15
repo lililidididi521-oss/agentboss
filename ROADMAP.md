@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`8 / 18`（已完成 Milestone 1–8，待启动 Milestone 9）
+> **当前进度**：`9 / 18`（已完成 Milestone 1–9，待启动 Milestone 10）
 
 ---
 
@@ -55,7 +55,7 @@
 
 ## Phase 3：双轨干活引擎（标准 LLM API + MCP & 外部 CLI 子代理）
 
-### [ ] 待完成 · Milestone 9：统一标准 LLM API 客户端（OpenAI 兼容 + Anthropic）
+### [x] 已完成 · Milestone 9：统一标准 LLM API 客户端（OpenAI 兼容 + Anthropic）
 - **目标**：基于原生 `fetch` 实现零重依赖 LLM 客户端，支持 OpenAI 兼容（含 DeepSeek/Ollama/OpenRouter）与 Anthropic 协议、Tool Calling、严格 JSON 抽取与超时中止。
 - **交付范围**：`src/llm/client.ts`、`tests/llm-client.test.ts`。
 - **TDD 验收标准**：基于本地模拟 HTTP 服务测试两种协议请求/响应解析、Tool Call 映射、Token/USD 计费、Markdown 代码块内 JSON 抽取及超时中断。
