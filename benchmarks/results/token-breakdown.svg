@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440" role="img" aria-label="Per-Task Token Consumption Breakdown">
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1120" height="440" rx="16" fill="#0D1117" stroke="#30363D" stroke-width="1.5"/>
+
+  <text x="36" y="40" fill="#F0F6FC" font-size="20" font-weight="800">Token Consumption by Task Domain (Lower is Better)</text>
+  <text x="36" y="62" fill="#8B949E" font-size="12.5">Naive Sub-Agents snowball full workspace + history across every wave; AgentBoss sends &lt;500-token sliced TaskPackets with 0-Token FSM control.</text>
+
+  <!-- Legend -->
+  <rect x="36" y="74" width="14" height="14" rx="3" fill="#EF4444"/>
+  <text x="56" y="85" fill="#E6EDF3" font-size="12" font-weight="600">Naive Full-Context Sub-Agent</text>
+  <rect x="260" y="74" width="14" height="14" rx="3" fill="#F59E0B"/>
+  <text x="280" y="85" fill="#E6EDF3" font-size="12" font-weight="600">Single Monolithic LLM</text>
+  <rect x="444" y="74" width="14" height="14" rx="3" fill="#10B981"/>
+  <text x="464" y="85" fill="#E6EDF3" font-size="12" font-weight="600">AgentBoss (0-Token FSM + Slicer)</text>
+
+  <line x1="84" y1="354" x2="1074" y2="354" stroke="#21262D" stroke-dasharray="4 4"/>
+<text x="74" y="358" fill="#8B949E" font-size="11" text-anchor="end">0</text>
+<line x1="84" y1="292" x2="1074" y2="292" stroke="#21262D" stroke-dasharray="4 4"/>
+<text x="74" y="296" fill="#8B949E" font-size="11" text-anchor="end">14,231</text>
+<line x1="84" y1="229" x2="1074" y2="229" stroke="#21262D" stroke-dasharray="4 4"/>
+<text x="74" y="233" fill="#8B949E" font-size="11" text-anchor="end">28,462</text>
+<line x1="84" y1="167" x2="1074" y2="167" stroke="#21262D" stroke-dasharray="4 4"/>
+<text x="74" y="171" fill="#8B949E" font-size="11" text-anchor="end">42,693</text>
+<line x1="84" y1="104" x2="1074" y2="104" stroke="#21262D" stroke-dasharray="4 4"/>
+<text x="74" y="108" fill="#8B949E" font-size="11" text-anchor="end">56,924</text>
+  <line x1="84" y1="354" x2="1074" y2="354" stroke="#30363D" stroke-width="1.5"/>
+  <rect x="129" y="126" width="68" height="228" rx="6" fill="#EF4444"/>
+<text x="163" y="119" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">51,854</text>
+<rect x="215" y="275" width="68" height="79" rx="6" fill="#F59E0B"/>
+<text x="249" y="268" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">18,086</text>
+<rect x="301" y="281" width="68" height="73" rx="6" fill="#10B981"/>
+<text x="335" y="274" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">16,518</text>
+<text x="249" y="378" fill="#F0F6FC" font-size="14" font-weight="700" text-anchor="middle">Code Repair</text>
+<text x="249" y="398" fill="#10B981" font-size="12" font-weight="600" text-anchor="middle">AgentBoss saves 68.1% vs Naive</text>
+<rect x="459" y="180" width="68" height="174" rx="6" fill="#EF4444"/>
+<text x="493" y="173" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">39,713</text>
+<rect x="545" y="309" width="68" height="45" rx="6" fill="#F59E0B"/>
+<text x="579" y="302" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">10,135</text>
+<rect x="631" y="324" width="68" height="30" rx="6" fill="#10B981"/>
+<text x="665" y="317" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">6,907</text>
+<text x="579" y="378" fill="#F0F6FC" font-size="14" font-weight="700" text-anchor="middle">Data Cleaning</text>
+<text x="579" y="398" fill="#10B981" font-size="12" font-weight="600" text-anchor="middle">AgentBoss saves 82.6% vs Naive</text>
+<rect x="789" y="104" width="68" height="250" rx="6" fill="#EF4444"/>
+<text x="823" y="97" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">56,924</text>
+<rect x="875" y="258" width="68" height="96" rx="6" fill="#F59E0B"/>
+<text x="909" y="251" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">21,935</text>
+<rect x="961" y="283" width="68" height="71" rx="6" fill="#10B981"/>
+<text x="995" y="276" fill="#F0F6FC" font-size="11.5" font-weight="700" text-anchor="middle">16,199</text>
+<text x="909" y="378" fill="#F0F6FC" font-size="14" font-weight="700" text-anchor="middle">Structured Proposal</text>
+<text x="909" y="398" fill="#10B981" font-size="12" font-weight="600" text-anchor="middle">AgentBoss saves 71.5% vs Naive</text>
+</svg>

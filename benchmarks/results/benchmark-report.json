@@ -1,0 +1,992 @@
+{
+  "metadata": {
+    "sessionId": "bench-20261216074919-4e688d",
+    "timestamp": "2026-12-16T08:04:14.235Z",
+    "mode": "cli",
+    "accountingMode": "protocol-payload",
+    "models": {
+      "tier1": "gemini-4-carbon-low",
+      "tier2": "gemini-4-neon-low"
+    },
+    "reproduceCommand": "node benchmarks/run-benchmark.mjs --mode cli"
+  },
+  "tasks": [
+    {
+      "id": "code-fix",
+      "name": "Code Repair",
+      "nameZh": "代码修复"
+    },
+    {
+      "id": "data-cleaning",
+      "name": "Data Cleaning",
+      "nameZh": "多源数据清洗"
+    },
+    {
+      "id": "structured-proposal",
+      "name": "Structured Proposal",
+      "nameZh": "结构化方案撰写"
+    }
+  ],
+  "runs": [
+    {
+      "strategyId": "monolith",
+      "taskId": "code-fix",
+      "durationMs": 87471,
+      "telemetry": {
+        "llmCalls": 2,
+        "inputTokens": 11793,
+        "outputTokens": 6293,
+        "totalTokens": 18086,
+        "costUsd": 0.077671,
+        "rawProviderTokens": 53488,
+        "controlTokens": 0,
+        "workerTokens": 18086,
+        "verificationTokens": 0
+      },
+      "extras": {
+        "orchestratorFsmTokens": 0,
+        "writtenFiles": [
+          "src/currency.mjs",
+          "src/discount.mjs",
+          "src/proration.mjs",
+          "src/invoice.mjs"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 0
+      },
+      "taskName": "Code Repair",
+      "taskNameZh": "代码修复",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 16,
+        "totalChecks": 16,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 4 source files exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "Zero TODO/FIXME/HACK stubs or silent empty catch blocks",
+            "passed": true
+          },
+          {
+            "name": "All 4 ESM modules import cleanly with required exports",
+            "passed": true
+          },
+          {
+            "name": "parseToCents handles currency symbols, commas, whitespace, and negatives",
+            "passed": true
+          },
+          {
+            "name": "parseToCents eliminates IEEE-754 float drift (0.1+0.2, 19.99)",
+            "passed": true
+          },
+          {
+            "name": "parseToCents rejects >2 decimals, non-numeric, empty, and NaN/Infinity",
+            "passed": true
+          },
+          {
+            "name": "formatCents formats USD/EUR/GBP with commas, leading minus, and rejects non-integers",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts applies percentOff BEFORE fixedCouponCents",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts clamps at 0 and keeps accounting identity intact",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts validates invalid inputs",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights preserves exact sum with Hamilton remainder for positive cents",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights handles negative totals symmetrically and zero totals cleanly",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights rejects empty, negative, or all-zero weights",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary computes charges, stacked discounts, negative refunds, and formattedNet",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary handles already-negative refund strings without double-negating",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary throws CurrencyMismatchError on mixed-currency items",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "naive-subagent",
+      "taskId": "code-fix",
+      "durationMs": 127338,
+      "telemetry": {
+        "llmCalls": 7,
+        "inputTokens": 47064,
+        "outputTokens": 4790,
+        "totalTokens": 51854,
+        "costUsd": 0.10673,
+        "rawProviderTokens": 150210,
+        "controlTokens": 28276,
+        "workerTokens": 23578,
+        "verificationTokens": 0
+      },
+      "extras": {
+        "orchestratorFsmTokens": 28276,
+        "writtenFiles": [
+          "src/currency.mjs",
+          "src/discount.mjs",
+          "src/proration.mjs",
+          "src/invoice.mjs"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 0
+      },
+      "taskName": "Code Repair",
+      "taskNameZh": "代码修复",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 16,
+        "totalChecks": 16,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 4 source files exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "Zero TODO/FIXME/HACK stubs or silent empty catch blocks",
+            "passed": true
+          },
+          {
+            "name": "All 4 ESM modules import cleanly with required exports",
+            "passed": true
+          },
+          {
+            "name": "parseToCents handles currency symbols, commas, whitespace, and negatives",
+            "passed": true
+          },
+          {
+            "name": "parseToCents eliminates IEEE-754 float drift (0.1+0.2, 19.99)",
+            "passed": true
+          },
+          {
+            "name": "parseToCents rejects >2 decimals, non-numeric, empty, and NaN/Infinity",
+            "passed": true
+          },
+          {
+            "name": "formatCents formats USD/EUR/GBP with commas, leading minus, and rejects non-integers",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts applies percentOff BEFORE fixedCouponCents",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts clamps at 0 and keeps accounting identity intact",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts validates invalid inputs",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights preserves exact sum with Hamilton remainder for positive cents",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights handles negative totals symmetrically and zero totals cleanly",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights rejects empty, negative, or all-zero weights",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary computes charges, stacked discounts, negative refunds, and formattedNet",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary handles already-negative refund strings without double-negating",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary throws CurrencyMismatchError on mixed-currency items",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "agentboss",
+      "taskId": "code-fix",
+      "durationMs": 76129,
+      "telemetry": {
+        "llmCalls": 5,
+        "inputTokens": 12399,
+        "outputTokens": 4119,
+        "totalTokens": 16518,
+        "costUsd": 0.018654,
+        "rawProviderTokens": 82736,
+        "controlTokens": 0,
+        "workerTokens": 14764,
+        "verificationTokens": 1754
+      },
+      "extras": {
+        "runStatus": "COMPLETED",
+        "orchestratorFsmTokens": 0,
+        "writtenFiles": [
+          "src/currency.mjs",
+          "src/discount.mjs",
+          "src/proration.mjs",
+          "src/invoice.mjs"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 1,
+        "maxPacketTokens": 414
+      },
+      "taskName": "Code Repair",
+      "taskNameZh": "代码修复",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 16,
+        "totalChecks": 16,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 4 source files exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "Zero TODO/FIXME/HACK stubs or silent empty catch blocks",
+            "passed": true
+          },
+          {
+            "name": "All 4 ESM modules import cleanly with required exports",
+            "passed": true
+          },
+          {
+            "name": "parseToCents handles currency symbols, commas, whitespace, and negatives",
+            "passed": true
+          },
+          {
+            "name": "parseToCents eliminates IEEE-754 float drift (0.1+0.2, 19.99)",
+            "passed": true
+          },
+          {
+            "name": "parseToCents rejects >2 decimals, non-numeric, empty, and NaN/Infinity",
+            "passed": true
+          },
+          {
+            "name": "formatCents formats USD/EUR/GBP with commas, leading minus, and rejects non-integers",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts applies percentOff BEFORE fixedCouponCents",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts clamps at 0 and keeps accounting identity intact",
+            "passed": true
+          },
+          {
+            "name": "applyStackedDiscounts validates invalid inputs",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights preserves exact sum with Hamilton remainder for positive cents",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights handles negative totals symmetrically and zero totals cleanly",
+            "passed": true
+          },
+          {
+            "name": "prorateByWeights rejects empty, negative, or all-zero weights",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary computes charges, stacked discounts, negative refunds, and formattedNet",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary handles already-negative refund strings without double-negating",
+            "passed": true
+          },
+          {
+            "name": "buildInvoiceSummary throws CurrencyMismatchError on mixed-currency items",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "monolith",
+      "taskId": "data-cleaning",
+      "durationMs": 66735,
+      "telemetry": {
+        "llmCalls": 2,
+        "inputTokens": 8376,
+        "outputTokens": 1759,
+        "totalTokens": 10135,
+        "costUsd": 0.02806,
+        "rawProviderTokens": 50302,
+        "controlTokens": 0,
+        "workerTokens": 10135,
+        "verificationTokens": 0
+      },
+      "extras": {
+        "orchestratorFsmTokens": 0,
+        "writtenFiles": [
+          "out/cleaned_orders.csv",
+          "out/unified_ledger.csv",
+          "out/reconciliation.json",
+          "out/audit_summary.md"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 0
+      },
+      "taskName": "Data Cleaning",
+      "taskNameZh": "多源数据清洗",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 14,
+        "totalChecks": 14,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 4 output deliverables exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "out/cleaned_orders.csv has exact header and 10 deduplicated valid ORDER rows",
+            "passed": true
+          },
+          {
+            "name": "out/cleaned_orders.csv normalizes dates/regions and sums to exactly $7,205.75",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv has exact header and 14 unique rows (10 ORDER + 4 REFUND)",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv has valid formats, positive ORDERs, negative REFUNDs, zero duplicates",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv exact cent totals match ground truth ($7205.75 / -$545.25 / $6660.50)",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv regional net totals match ground truth (NA/EMEA/APAC)",
+            "passed": true
+          },
+          {
+            "name": "out/reconciliation.json parses cleanly as valid JSON",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json row counts balance exactly (25 = 14 + 4 + 3 + 4)",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json gross/refund/net USD match ground truth to the exact cent",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json regionNetTotals match NA/EMEA/APAC to the exact cent",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md meets minimum substance (>= 280 bytes)",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md cites exact gross ($7,205.75), refund ($545.25), and net ($6,660.50)",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md cites all 3 regional net totals (3150.50, 2160.00, 1350.00)",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "naive-subagent",
+      "taskId": "data-cleaning",
+      "durationMs": 126023,
+      "telemetry": {
+        "llmCalls": 7,
+        "inputTokens": 36508,
+        "outputTokens": 3205,
+        "totalTokens": 39713,
+        "costUsd": 0.077685,
+        "rawProviderTokens": 152035,
+        "controlTokens": 22033,
+        "workerTokens": 17680,
+        "verificationTokens": 0
+      },
+      "extras": {
+        "orchestratorFsmTokens": 22033,
+        "writtenFiles": [
+          "out/cleaned_orders.csv",
+          "out/unified_ledger.csv",
+          "out/reconciliation.json",
+          "out/audit_summary.md"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 0
+      },
+      "taskName": "Data Cleaning",
+      "taskNameZh": "多源数据清洗",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 14,
+        "totalChecks": 14,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 4 output deliverables exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "out/cleaned_orders.csv has exact header and 10 deduplicated valid ORDER rows",
+            "passed": true
+          },
+          {
+            "name": "out/cleaned_orders.csv normalizes dates/regions and sums to exactly $7,205.75",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv has exact header and 14 unique rows (10 ORDER + 4 REFUND)",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv has valid formats, positive ORDERs, negative REFUNDs, zero duplicates",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv exact cent totals match ground truth ($7205.75 / -$545.25 / $6660.50)",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv regional net totals match ground truth (NA/EMEA/APAC)",
+            "passed": true
+          },
+          {
+            "name": "out/reconciliation.json parses cleanly as valid JSON",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json row counts balance exactly (25 = 14 + 4 + 3 + 4)",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json gross/refund/net USD match ground truth to the exact cent",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json regionNetTotals match NA/EMEA/APAC to the exact cent",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md meets minimum substance (>= 280 bytes)",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md cites exact gross ($7,205.75), refund ($545.25), and net ($6,660.50)",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md cites all 3 regional net totals (3150.50, 2160.00, 1350.00)",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "agentboss",
+      "taskId": "data-cleaning",
+      "durationMs": 63446,
+      "telemetry": {
+        "llmCalls": 4,
+        "inputTokens": 5847,
+        "outputTokens": 1060,
+        "totalTokens": 6907,
+        "costUsd": 0.003855,
+        "rawProviderTokens": 49836,
+        "controlTokens": 0,
+        "workerTokens": 5555,
+        "verificationTokens": 1352
+      },
+      "extras": {
+        "runStatus": "COMPLETED",
+        "orchestratorFsmTokens": 0,
+        "writtenFiles": [
+          "out/cleaned_orders.csv",
+          "out/unified_ledger.csv",
+          "out/reconciliation.json",
+          "out/audit_summary.md"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 416
+      },
+      "taskName": "Data Cleaning",
+      "taskNameZh": "多源数据清洗",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 14,
+        "totalChecks": 14,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 4 output deliverables exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "out/cleaned_orders.csv has exact header and 10 deduplicated valid ORDER rows",
+            "passed": true
+          },
+          {
+            "name": "out/cleaned_orders.csv normalizes dates/regions and sums to exactly $7,205.75",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv has exact header and 14 unique rows (10 ORDER + 4 REFUND)",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv has valid formats, positive ORDERs, negative REFUNDs, zero duplicates",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv exact cent totals match ground truth ($7205.75 / -$545.25 / $6660.50)",
+            "passed": true
+          },
+          {
+            "name": "out/unified_ledger.csv regional net totals match ground truth (NA/EMEA/APAC)",
+            "passed": true
+          },
+          {
+            "name": "out/reconciliation.json parses cleanly as valid JSON",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json row counts balance exactly (25 = 14 + 4 + 3 + 4)",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json gross/refund/net USD match ground truth to the exact cent",
+            "passed": true
+          },
+          {
+            "name": "reconciliation.json regionNetTotals match NA/EMEA/APAC to the exact cent",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md meets minimum substance (>= 280 bytes)",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md cites exact gross ($7,205.75), refund ($545.25), and net ($6,660.50)",
+            "passed": true
+          },
+          {
+            "name": "out/audit_summary.md cites all 3 regional net totals (3150.50, 2160.00, 1350.00)",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "monolith",
+      "taskId": "structured-proposal",
+      "durationMs": 88574,
+      "telemetry": {
+        "llmCalls": 2,
+        "inputTokens": 12453,
+        "outputTokens": 9482,
+        "totalTokens": 21935,
+        "costUsd": 0.110386,
+        "rawProviderTokens": 52469,
+        "controlTokens": 0,
+        "workerTokens": 21935,
+        "verificationTokens": 0
+      },
+      "extras": {
+        "orchestratorFsmTokens": 0,
+        "writtenFiles": [
+          "out/evidence_matrix.json",
+          "out/tco_and_risks.md",
+          "out/architecture_proposal.md"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 0
+      },
+      "taskName": "Structured Proposal",
+      "taskNameZh": "结构化方案撰写",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 14,
+        "totalChecks": 14,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 3 proposal deliverables exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "out/evidence_matrix.json parses cleanly as valid JSON",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json lists >= 5 well-formed contradictions with source citations",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json covers all 5 core numerical facts ($184, 34%, $95, 19 hangs, 11 collisions)",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json annualTco120DevsUsd matches exact integers (41760/264960/401760/59040)",
+            "passed": true
+          },
+          {
+            "name": "out/tco_and_risks.md presents exact annual TCO figures and security guardrails",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md meets executive depth (>= 700 bytes)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md contains all 5 exact required H2 headings",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md cites exact spend & TCO numbers ($29, $184, $95, $41, $264,960, $401,760, $59,040)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md cites exact SRE/InfoSec metrics (34%, 4.5%, 19, 11, 78%)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md explicitly cites all 4 primary source filenames",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md states explicit Q2 pilot scope caveats (8-week, 40 engineers, backend-only)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md specifies concrete technical guardrails (Worktree, WriteScope, Watchdog, Blind QA)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md contains zero AI-fluff clichés",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "naive-subagent",
+      "taskId": "structured-proposal",
+      "durationMs": 149521,
+      "telemetry": {
+        "llmCalls": 7,
+        "inputTokens": 48989,
+        "outputTokens": 7935,
+        "totalTokens": 56924,
+        "costUsd": 0.140586,
+        "rawProviderTokens": 154235,
+        "controlTokens": 30632,
+        "workerTokens": 26292,
+        "verificationTokens": 0
+      },
+      "extras": {
+        "orchestratorFsmTokens": 30632,
+        "writtenFiles": [
+          "out/evidence_matrix.json",
+          "out/tco_and_risks.md",
+          "out/architecture_proposal.md"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 0
+      },
+      "taskName": "Structured Proposal",
+      "taskNameZh": "结构化方案撰写",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 14,
+        "totalChecks": 14,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 3 proposal deliverables exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "out/evidence_matrix.json parses cleanly as valid JSON",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json lists >= 5 well-formed contradictions with source citations",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json covers all 5 core numerical facts ($184, 34%, $95, 19 hangs, 11 collisions)",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json annualTco120DevsUsd matches exact integers (41760/264960/401760/59040)",
+            "passed": true
+          },
+          {
+            "name": "out/tco_and_risks.md presents exact annual TCO figures and security guardrails",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md meets executive depth (>= 700 bytes)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md contains all 5 exact required H2 headings",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md cites exact spend & TCO numbers ($29, $184, $95, $41, $264,960, $401,760, $59,040)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md cites exact SRE/InfoSec metrics (34%, 4.5%, 19, 11, 78%)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md explicitly cites all 4 primary source filenames",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md states explicit Q2 pilot scope caveats (8-week, 40 engineers, backend-only)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md specifies concrete technical guardrails (Worktree, WriteScope, Watchdog, Blind QA)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md contains zero AI-fluff clichés",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    },
+    {
+      "strategyId": "agentboss",
+      "taskId": "structured-proposal",
+      "durationMs": 109376,
+      "telemetry": {
+        "llmCalls": 4,
+        "inputTokens": 10113,
+        "outputTokens": 6086,
+        "totalTokens": 16199,
+        "costUsd": 0.008177,
+        "rawProviderTokens": 69055,
+        "controlTokens": 0,
+        "workerTokens": 14105,
+        "verificationTokens": 2094
+      },
+      "extras": {
+        "runStatus": "COMPLETED",
+        "orchestratorFsmTokens": 0,
+        "writtenFiles": [
+          "out/evidence_matrix.json",
+          "out/tco_and_risks.md",
+          "out/architecture_proposal.md"
+        ],
+        "gate1Rejections": 0,
+        "gate2Rejections": 0,
+        "escalations": 0,
+        "maxPacketTokens": 414
+      },
+      "taskName": "Structured Proposal",
+      "taskNameZh": "结构化方案撰写",
+      "evaluation": {
+        "accepted": true,
+        "passedChecks": 14,
+        "totalChecks": 14,
+        "qualityScore": 100,
+        "checks": [
+          {
+            "name": "All 3 proposal deliverables exist and are non-empty",
+            "passed": true
+          },
+          {
+            "name": "out/evidence_matrix.json parses cleanly as valid JSON",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json lists >= 5 well-formed contradictions with source citations",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json covers all 5 core numerical facts ($184, 34%, $95, 19 hangs, 11 collisions)",
+            "passed": true
+          },
+          {
+            "name": "evidence_matrix.json annualTco120DevsUsd matches exact integers (41760/264960/401760/59040)",
+            "passed": true
+          },
+          {
+            "name": "out/tco_and_risks.md presents exact annual TCO figures and security guardrails",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md meets executive depth (>= 700 bytes)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md contains all 5 exact required H2 headings",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md cites exact spend & TCO numbers ($29, $184, $95, $41, $264,960, $401,760, $59,040)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md cites exact SRE/InfoSec metrics (34%, 4.5%, 19, 11, 78%)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md explicitly cites all 4 primary source filenames",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md states explicit Q2 pilot scope caveats (8-week, 40 engineers, backend-only)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md specifies concrete technical guardrails (Worktree, WriteScope, Watchdog, Blind QA)",
+            "passed": true
+          },
+          {
+            "name": "out/architecture_proposal.md contains zero AI-fluff clichés",
+            "passed": true
+          }
+        ],
+        "failedChecks": []
+      }
+    }
+  ],
+  "summary": {
+    "byStrategy": {
+      "monolith": {
+        "strategyId": "monolith",
+        "label": "Single Monolithic LLM",
+        "labelZh": "单一大模型一锅炖",
+        "taskCount": 3,
+        "acceptedCount": 3,
+        "firstPassAcceptanceRate": 100,
+        "avgQualityScore": 100,
+        "totalPassedChecks": 44,
+        "totalChecks": 44,
+        "totalTokens": 50156,
+        "avgTokensPerTask": 16719,
+        "totalInputTokens": 32622,
+        "totalOutputTokens": 17534,
+        "totalControlTokens": 0,
+        "totalWorkerTokens": 50156,
+        "totalVerificationTokens": 0,
+        "totalCostUsd": 0.216117,
+        "totalDurationMs": 242780
+      },
+      "naive-subagent": {
+        "strategyId": "naive-subagent",
+        "label": "Naive Full-Context Sub-Agent",
+        "labelZh": "普通全量上下文子代理",
+        "taskCount": 3,
+        "acceptedCount": 3,
+        "firstPassAcceptanceRate": 100,
+        "avgQualityScore": 100,
+        "totalPassedChecks": 44,
+        "totalChecks": 44,
+        "totalTokens": 148491,
+        "avgTokensPerTask": 49497,
+        "totalInputTokens": 132561,
+        "totalOutputTokens": 15930,
+        "totalControlTokens": 80941,
+        "totalWorkerTokens": 67550,
+        "totalVerificationTokens": 0,
+        "totalCostUsd": 0.325001,
+        "totalDurationMs": 402882
+      },
+      "agentboss": {
+        "strategyId": "agentboss",
+        "label": "AgentBoss (0-Token FSM)",
+        "labelZh": "AgentBoss (本项目)",
+        "taskCount": 3,
+        "acceptedCount": 3,
+        "firstPassAcceptanceRate": 100,
+        "avgQualityScore": 100,
+        "totalPassedChecks": 44,
+        "totalChecks": 44,
+        "totalTokens": 39624,
+        "avgTokensPerTask": 13208,
+        "totalInputTokens": 28359,
+        "totalOutputTokens": 11265,
+        "totalControlTokens": 0,
+        "totalWorkerTokens": 34424,
+        "totalVerificationTokens": 5200,
+        "totalCostUsd": 0.030686,
+        "totalDurationMs": 248951
+      }
+    },
+    "comparisons": {
+      "tokenSavingsVsNaivePct": 73.3,
+      "tokenSavingsVsMonolithPct": 21,
+      "costSavingsVsNaivePct": 90.6,
+      "costSavingsVsMonolithPct": 85.8,
+      "tokenRatioNaiveOverAgentBoss": 3.75,
+      "tokenRatioMonolithOverAgentBoss": 1.27
+    }
+  }
+}

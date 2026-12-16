@@ -190,4 +190,38 @@ describe('CliLlmClient: Read-only zero-tool Claude CLI LLM bridge', () => {
     assert.equal(res.usage.reported, true);
     assert.ok(res.usage.costUsd > 0);
   });
+
+  it('supports agy stream-json NDJSON mode to avoid Windows command-line length limits on large prompts', async () => {
+    const streamArgs = buildAgyReadOnlyArgs({
+      prompt: 'ignored-in-argv',
+      model: 'gemini-4-neon-low',
+      useStreamJson: true,
+    });
+    assert.equal(streamArgs[streamArgs.indexOf('--input-format') + 1], 'stream-json');
+    assert.equal(streamArgs[streamArgs.indexOf('--output-format') + 1], 'stream-json');
+    assert.equal(streamArgs[streamArgs.indexOf('--print') + 1], '');
+
+    const fakeStreamScript = [
+      'process.stdout.write(JSON.stringify({ event: "init", conversation_id: "c-stream" }) + "\\n");',
+      'process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: "c-stream", status: "SUCCESS", response: "{\\"ok\\":true}", usage: { input_tokens: 900, output_tokens: 12, thinking_tokens: 0, total_tokens: 912 } } }) + "\\n");',
+    ].join('\n');
+
+    const client = new CliLlmClient({
+      backend: 'agy',
+      command: process.execPath,
+      customArgsBuilder: () => ['-e', fakeStreamScript],
+    });
+    const profile = {
+      ...createDefaultConfig().models['tier-2'],
+      model: 'gemini-4-neon-low',
+    };
+    const res = await client.chatJson({
+      profile,
+      messages: [{ role: 'user', content: 'Stream check' }],
+      schema: z.strictObject({ ok: z.boolean() }),
+    });
+    assert.equal(res.data.ok, true);
+    assert.equal(res.usage.totalTokens, 912);
+    assert.equal(res.usage.reported, true);
+  });
 });

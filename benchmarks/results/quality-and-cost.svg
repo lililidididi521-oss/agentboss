@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="430" viewBox="0 0 1120 430" role="img" aria-label="Quality Acceptance Matrix and Blended Cost Comparison">
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+  <rect x="0" y="0" width="1120" height="430" rx="16" fill="#0D1117" stroke="#30363D" stroke-width="1.5"/>
+
+  <text x="36" y="40" fill="#F0F6FC" font-size="20" font-weight="800">Ground-Truth Acceptance Matrix &amp; Cost Efficiency</text>
+  <text x="36" y="62" fill="#8B949E" font-size="12.5">All deliverables are graded identically by hidden deterministic evaluators (44 total assertions across 3 domains).</text>
+
+  <!-- Left panel -->
+  <rect x="36" y="84" width="588" height="316" rx="12" fill="#0F141B" stroke="#21262D"/>
+  <text x="52" y="112" fill="#F0F6FC" font-size="14.5" font-weight="700">Task Domain</text>
+  <text x="276" y="112" fill="#FCA5A5" font-size="12" font-weight="700" text-anchor="middle">Naive Sub-Agent</text>
+  <text x="410" y="112" fill="#FCD34D" font-size="12" font-weight="700" text-anchor="middle">Single LLM</text>
+  <text x="544" y="112" fill="#6EE7B7" font-size="12" font-weight="700" text-anchor="middle">AgentBoss</text>
+  <line x1="52" y1="126" x2="606" y2="126" stroke="#21262D"/>
+  <text x="52" y="172" fill="#F0F6FC" font-size="13.5" font-weight="700">Code Repair</text>
+<text x="52" y="192" fill="#8B949E" font-size="11.5">代码修复</text>
+<rect x="216" y="148" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="276" y="171" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="276" y="190" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (16/16)</text>
+<rect x="350" y="148" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="410" y="171" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="410" y="190" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (16/16)</text>
+<rect x="484" y="148" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="544" y="171" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="544" y="190" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (16/16)</text>
+<text x="52" y="250" fill="#F0F6FC" font-size="13.5" font-weight="700">Data Cleaning</text>
+<text x="52" y="270" fill="#8B949E" font-size="11.5">多源数据清洗</text>
+<rect x="216" y="226" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="276" y="249" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="276" y="268" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (14/14)</text>
+<rect x="350" y="226" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="410" y="249" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="410" y="268" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (14/14)</text>
+<rect x="484" y="226" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="544" y="249" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="544" y="268" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (14/14)</text>
+<text x="52" y="328" fill="#F0F6FC" font-size="13.5" font-weight="700">Structured Proposal</text>
+<text x="52" y="348" fill="#8B949E" font-size="11.5">结构化方案撰写</text>
+<rect x="216" y="304" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="276" y="327" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="276" y="346" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (14/14)</text>
+<rect x="350" y="304" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="410" y="327" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="410" y="346" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (14/14)</text>
+<rect x="484" y="304" width="120" height="58" rx="8" fill="#064E3B" stroke="#10B981" stroke-width="1.2"/>
+<text x="544" y="327" fill="#F0F6FC" font-size="16" font-weight="800" text-anchor="middle">100/100</text>
+<text x="544" y="346" fill="#6EE7B7" font-size="11" font-weight="700" text-anchor="middle">PASS (14/14)</text>
+
+  <!-- Right panel -->
+  <rect x="640" y="84" width="444" height="316" rx="12" fill="#0F141B" stroke="#21262D"/>
+  <text x="656" y="114" fill="#F0F6FC" font-size="14.5" font-weight="700">Blended API Cost (3-Task Suite, USD)</text>
+  <text x="656" y="134" fill="#8B949E" font-size="11.5">Tier-1 default + selective Tier-2 escalation cuts USD spend dramatically.</text>
+  <text x="656" y="152" fill="#E6EDF3" font-size="13" font-weight="600">Naive Full-Context Sub-Agent</text>
+<rect x="656" y="160" width="300" height="24" rx="6" fill="#21262D"/>
+<rect x="656" y="160" width="300" height="24" rx="6" fill="#EF4444"/>
+<text x="964" y="176" fill="#F0F6FC" font-size="12" font-weight="700">$0.3250</text>
+<text x="656" y="202" fill="#8B949E" font-size="11">Input: 132,561 tok · Output: 15,930 tok</text>
+<text x="656" y="230" fill="#E6EDF3" font-size="13" font-weight="600">Single Monolithic LLM</text>
+<rect x="656" y="238" width="300" height="24" rx="6" fill="#21262D"/>
+<rect x="656" y="238" width="199" height="24" rx="6" fill="#F59E0B"/>
+<text x="863" y="254" fill="#F0F6FC" font-size="12" font-weight="700">$0.2161</text>
+<text x="656" y="280" fill="#8B949E" font-size="11">Input: 32,622 tok · Output: 17,534 tok</text>
+<text x="656" y="308" fill="#E6EDF3" font-size="13" font-weight="600">AgentBoss (0-Token FSM)</text>
+<rect x="656" y="316" width="300" height="24" rx="6" fill="#21262D"/>
+<rect x="656" y="316" width="28" height="24" rx="6" fill="#10B981"/>
+<text x="692" y="332" fill="#F0F6FC" font-size="12" font-weight="700">$0.0307 (-90.6% cost)</text>
+<text x="656" y="358" fill="#8B949E" font-size="11">Input: 28,359 tok · Output: 11,265 tok</text>
+</svg>

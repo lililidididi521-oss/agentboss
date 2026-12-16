@@ -91,18 +91,36 @@ export function buildClaudeReadOnlyArgs(options: BuildClaudeReadOnlyArgsOptions 
   return args;
 }
 
+const AGY_STREAM_JSON_THRESHOLD_CHARS = 8_000;
+
+const AgyStreamResultEnvelopeSchema = z.object({
+  event: z.literal('result'),
+  result: AgyCliResultSchema,
+});
+
 export interface BuildAgyReadOnlyArgsOptions {
   readonly prompt: string;
   readonly model?: string;
+  readonly useStreamJson?: boolean;
 }
 
 export function buildAgyReadOnlyArgs(options: BuildAgyReadOnlyArgsOptions): string[] {
-  const args: string[] = [
-    '--output-format',
-    'json',
-    '--disable-slash-commands',
-    '--sandbox',
-  ];
+  const useStreamJson = options.useStreamJson === true;
+  const args: string[] = useStreamJson
+    ? [
+        '--input-format',
+        'stream-json',
+        '--output-format',
+        'stream-json',
+        '--disable-slash-commands',
+        '--sandbox',
+      ]
+    : [
+        '--output-format',
+        'json',
+        '--disable-slash-commands',
+        '--sandbox',
+      ];
 
   const model = options.model?.trim();
   if (model !== undefined && model.length > 0) {
@@ -110,7 +128,7 @@ export function buildAgyReadOnlyArgs(options: BuildAgyReadOnlyArgsOptions): stri
   }
 
   // Strictly NO `--dangerously-skip-permissions` in read-only Planner / Blind QA mode.
-  args.push('--print', options.prompt);
+  args.push('--print', useStreamJson ? '' : options.prompt);
   return args;
 }
 
@@ -243,6 +261,11 @@ export class CliLlmClient implements LlmClient {
 
     const agyCombinedPrompt =
       this.backend === 'agy' ? buildAgyCombinedPrompt(systemPrompt, userPrompt) : undefined;
+    const agyUseStreamJson =
+      this.backend === 'agy' &&
+      this.customArgsBuilder === undefined &&
+      agyCombinedPrompt !== undefined &&
+      agyCombinedPrompt.length > AGY_STREAM_JSON_THRESHOLD_CHARS;
 
     const rawArgs =
       this.customArgsBuilder !== undefined
@@ -257,11 +280,19 @@ export class CliLlmClient implements LlmClient {
           ? buildAgyReadOnlyArgs({
               prompt: agyCombinedPrompt ?? userPrompt,
               ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+              useStreamJson: agyUseStreamJson,
             })
           : buildClaudeReadOnlyArgs({
               ...(systemPrompt !== undefined ? { systemPrompt } : {}),
               ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
             });
+
+    const initialStdin =
+      this.backend === 'claude'
+        ? userPrompt
+        : agyUseStreamJson && agyCombinedPrompt !== undefined
+          ? `${JSON.stringify({ event: 'user', message: { content: agyCombinedPrompt } })}\n`
+          : undefined;
 
     const mergedEnv: Record<string, string | undefined> = {
       ...process.env,
@@ -281,7 +312,7 @@ export class CliLlmClient implements LlmClient {
       args: [...resolvedShim.prefixArgs, ...rawArgs],
       cwd: this.cwd,
       env: mergedEnv,
-      ...(this.backend === 'claude' ? { initialStdin: userPrompt } : {}),
+      ...(initialStdin !== undefined ? { initialStdin } : {}),
       timeoutMs,
       idleTimeoutMs,
       shell: false,
@@ -336,32 +367,53 @@ export class CliLlmClient implements LlmClient {
     }
 
     let extractedValue: unknown;
-    try {
-      extractedValue = extractJsonFromText(stdout).value;
-    } catch {
-      const inputTokens = Math.max(1, estimateTextTokens(`${systemPrompt ?? ''}\n${userPrompt}`));
-      const outputTokens = Math.max(1, estimateTextTokens(stdout));
-      const costUsd = calculateTokenCostUsd(
-        inputTokens,
-        outputTokens,
-        validated.profile.inputPricePer1MTokens,
-        validated.profile.outputPricePer1MTokens,
-      );
-      return {
-        provider: validated.profile.provider,
-        model: resolvedModel ?? validated.profile.model,
-        content: stdout,
-        toolCalls: [],
-        stopReason: 'stop',
-        usage: {
+    // Support NDJSON stream-json output from agy (look for the final {"event":"result","result":{...}} line first)
+    const lines = stdout.split(/\r?\n/u).map((l) => l.trim()).filter((l) => l.length > 0);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const candidateLine = lines[i];
+      if (candidateLine === undefined || !candidateLine.startsWith('{')) {
+        continue;
+      }
+      try {
+        const parsedLine: unknown = JSON.parse(candidateLine);
+        const streamEnvelope = AgyStreamResultEnvelopeSchema.safeParse(parsedLine);
+        if (streamEnvelope.success) {
+          extractedValue = streamEnvelope.data.result;
+          break;
+        }
+      } catch {
+        // Non-JSON line in stream output; continue searching earlier lines.
+      }
+    }
+
+    if (extractedValue === undefined) {
+      try {
+        extractedValue = extractJsonFromText(stdout).value;
+      } catch {
+        const inputTokens = Math.max(1, estimateTextTokens(`${systemPrompt ?? ''}\n${userPrompt}`));
+        const outputTokens = Math.max(1, estimateTextTokens(stdout));
+        const costUsd = calculateTokenCostUsd(
           inputTokens,
           outputTokens,
-          totalTokens: inputTokens + outputTokens,
-          costUsd,
-          reported: false,
-        },
-        durationMs,
-      };
+          validated.profile.inputPricePer1MTokens,
+          validated.profile.outputPricePer1MTokens,
+        );
+        return {
+          provider: validated.profile.provider,
+          model: resolvedModel ?? validated.profile.model,
+          content: stdout,
+          toolCalls: [],
+          stopReason: 'stop',
+          usage: {
+            inputTokens,
+            outputTokens,
+            totalTokens: inputTokens + outputTokens,
+            costUsd,
+            reported: false,
+          },
+          durationMs,
+        };
+      }
     }
 
     // 1. Parse Claude Code JSON envelope.

@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="490" viewBox="0 0 1120 490" role="img" aria-label="AgentBoss Benchmark Overview">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0D1117"/>
+      <stop offset="100%" stop-color="#161B22"/>
+    </linearGradient>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1120" height="490" rx="16" fill="url(#bgGrad)" stroke="#30363D" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" fill="#F0F6FC" font-size="22" font-weight="800">AgentBoss Golden Benchmark — Real 3-Way Comparison</text>
+  <text x="36" y="64" fill="#8B949E" font-size="13">Standardized Cross-Domain Suite: Code Repair · Multi-Source Data Cleaning · Structured Architecture Proposal</text>
+  <rect x="716" y="24" width="368" height="28" rx="14" fill="#1F2937" stroke="#30363D"/>
+  <text x="900" y="42" fill="#79C0FF" font-size="11.5" font-weight="700" text-anchor="middle">LIVE LLM · gemini-4-carbon-low / gemini-4-neon-low</text>
+
+  <!-- KPI Cards -->
+  <rect x="36" y="84" width="336" height="84" rx="12" fill="#161B22" stroke="#238636" stroke-width="1.5"/>
+  <text x="54" y="108" fill="#8B949E" font-size="12" font-weight="600">TOKEN SAVINGS VS NAIVE SUB-AGENT</text>
+  <text x="54" y="142" fill="#10B981" font-size="30" font-weight="800">-73.3%</text>
+  <text x="54" y="160" fill="#A7F3D0" font-size="11.5">3.75x fewer tokens · -90.6% cost vs Naive</text>
+
+  <rect x="392" y="84" width="336" height="84" rx="12" fill="#161B22" stroke="#1F6FEB" stroke-width="1.5"/>
+  <text x="410" y="108" fill="#8B949E" font-size="12" font-weight="600">FIRST-PASS ACCEPTANCE &amp; QUALITY</text>
+  <text x="410" y="142" fill="#38BDF8" font-size="30" font-weight="800">100.0%</text>
+  <text x="550" y="140" fill="#79C0FF" font-size="15" font-weight="700">(100.0/100)</text>
+  <text x="410" y="160" fill="#C9D1D9" font-size="11.5">vs Naive 100.0% · vs Single LLM 100.0%</text>
+
+  <rect x="748" y="84" width="336" height="84" rx="12" fill="#161B22" stroke="#8957E5" stroke-width="1.5"/>
+  <text x="766" y="108" fill="#8B949E" font-size="12" font-weight="600">ORCHESTRATION CONTROL OVERHEAD</text>
+  <text x="766" y="142" fill="#A78BFA" font-size="30" font-weight="800">0 Tokens</text>
+  <text x="766" y="160" fill="#D2A8FF" font-size="11.5">Tier-0 FSM vs 80,941 supervisor tokens (Naive)</text>
+
+  <!-- Left Panel: Total Tokens -->
+  <rect x="36" y="188" width="540" height="270" rx="12" fill="#0F141B" stroke="#21262D"/>
+  <text x="48" y="214" fill="#F0F6FC" font-size="15" font-weight="700">Total Tokens Consumed Across 3 Tasks (Lower is Better)</text>
+  <text x="48" y="240" fill="#E6EDF3" font-size="13" font-weight="600">Naive Full-Context Sub-Agent</text>
+<text x="48" y="290" fill="#8B949E" font-size="11">Control: 80,941 tok · Worker: 67,550 tok · QA: 0 tok</text>
+<rect x="48" y="248" width="365" height="24" rx="6" fill="#21262D"/>
+<rect x="48" y="248" width="365" height="24" rx="6" fill="#EF4444"/>
+<text x="421" y="264" fill="#F0F6FC" font-size="12" font-weight="700">148,491 tok</text>
+<text x="48" y="306" fill="#E6EDF3" font-size="13" font-weight="600">Single Monolithic LLM</text>
+<text x="48" y="356" fill="#8B949E" font-size="11">Control: 0 tok · Worker: 50,156 tok · QA: 0 tok</text>
+<rect x="48" y="314" width="365" height="24" rx="6" fill="#21262D"/>
+<rect x="48" y="314" width="123" height="24" rx="6" fill="#F59E0B"/>
+<text x="179" y="330" fill="#F0F6FC" font-size="12" font-weight="700">50,156 tok</text>
+<text x="48" y="372" fill="#E6EDF3" font-size="13" font-weight="600">AgentBoss (0-Token FSM)</text>
+<text x="48" y="422" fill="#8B949E" font-size="11">Control: 0 tok · Worker: 34,424 tok · QA: 5,200 tok</text>
+<rect x="48" y="380" width="365" height="24" rx="6" fill="#21262D"/>
+<rect x="48" y="380" width="97" height="24" rx="6" fill="#10B981"/>
+<text x="153" y="396" fill="#F0F6FC" font-size="12" font-weight="700">39,624 tok (-73.3% vs Naive)</text>
+
+  <!-- Right Panel: Quality & Acceptance -->
+  <rect x="594" y="188" width="490" height="270" rx="12" fill="#0F141B" stroke="#21262D"/>
+  <text x="610" y="214" fill="#F0F6FC" font-size="15" font-weight="700">Acceptance Pass Rate &amp; Quality Score (Higher is Better)</text>
+  <text x="610" y="240" fill="#E6EDF3" font-size="13" font-weight="600">Naive Sub-Agent · 3/3 Tasks Accepted</text>
+<rect x="610" y="248" width="310" height="12" rx="4" fill="#21262D"/>
+<rect x="610" y="248" width="310" height="12" rx="4" fill="#EF4444"/>
+<text x="928" y="258" fill="#E6EDF3" font-size="11" font-weight="700">Pass 100.0%</text>
+<rect x="610" y="265" width="310" height="12" rx="4" fill="#21262D"/>
+<rect x="610" y="265" width="310" height="12" rx="4" fill="#38BDF8"/>
+<text x="928" y="275" fill="#79C0FF" font-size="11" font-weight="600">Score 100.0/100</text>
+<text x="610" y="292" fill="#8B949E" font-size="11">Ground-truth checks: 44/44 · Est. Cost: $0.3250</text>
+<text x="610" y="306" fill="#E6EDF3" font-size="13" font-weight="600">Single LLM · 3/3 Tasks Accepted</text>
+<rect x="610" y="314" width="310" height="12" rx="4" fill="#21262D"/>
+<rect x="610" y="314" width="310" height="12" rx="4" fill="#F59E0B"/>
+<text x="928" y="324" fill="#E6EDF3" font-size="11" font-weight="700">Pass 100.0%</text>
+<rect x="610" y="331" width="310" height="12" rx="4" fill="#21262D"/>
+<rect x="610" y="331" width="310" height="12" rx="4" fill="#38BDF8"/>
+<text x="928" y="341" fill="#79C0FF" font-size="11" font-weight="600">Score 100.0/100</text>
+<text x="610" y="358" fill="#8B949E" font-size="11">Ground-truth checks: 44/44 · Est. Cost: $0.2161</text>
+<text x="610" y="372" fill="#E6EDF3" font-size="13" font-weight="600">AgentBoss · 3/3 Tasks Accepted</text>
+<rect x="610" y="380" width="310" height="12" rx="4" fill="#21262D"/>
+<rect x="610" y="380" width="310" height="12" rx="4" fill="#10B981"/>
+<text x="928" y="390" fill="#E6EDF3" font-size="11" font-weight="700">Pass 100.0%</text>
+<rect x="610" y="397" width="310" height="12" rx="4" fill="#21262D"/>
+<rect x="610" y="397" width="310" height="12" rx="4" fill="#38BDF8"/>
+<text x="928" y="407" fill="#79C0FF" font-size="11" font-weight="600">Score 100.0/100</text>
+<text x="610" y="424" fill="#8B949E" font-size="11">Ground-truth checks: 44/44 · Est. Cost: $0.0307</text>
+
+  <text x="36" y="476" fill="#6E7681" font-size="11">Generated by benchmarks/run-benchmark.mjs · Accounting: protocol-payload · Timestamp: 2026-12-16T08:04:14.235Z</text>
+</svg>
