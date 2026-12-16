@@ -714,3 +714,52 @@ export {
   type SkillPackYaml,
   type SkillPackYamlInput,
 } from './skill-packs/registry.js';
+
+export {
+  DEFAULT_DASHBOARD_WIDTH,
+  DEFAULT_MAX_RECENT_EVENTS,
+  TerminalDashboard,
+  TerminalDashboardConfigSchema,
+  renderDashboardFrame,
+  renderRunSummary,
+  renderSkillPacksTable,
+  renderStatusTable,
+  type DashboardBudgetView,
+  type DashboardEventLine,
+  type DashboardState,
+  type DashboardTaskView,
+  type DashboardWriteStream,
+  type RenderFormatOptions,
+  type TerminalDashboardConfig,
+  type TerminalDashboardConfigInput,
+  type TerminalDashboardOptions,
+} from './ui/terminal-dashboard.js';
+
+export {
+  AgentBossHttpServer,
+  DEFAULT_SERVER_HOST,
+  DEFAULT_SERVER_PORT,
+  DEFAULT_SSE_HEARTBEAT_MS,
+  DEFAULT_SSE_HISTORY_LIMIT,
+  HttpServerOptionsSchema,
+  createHttpServer,
+  type AgentBossHttpServerOptions,
+  type HealthResponsePayload,
+  type HttpServerConfig,
+  type HttpServerConfigInput,
+  type RunDetailPayload,
+  type RunSummaryItem,
+  type ServerAddressInfo,
+} from './server/http-server.js';
+
+export {
+  CLI_COMMANDS,
+  CliCommandSchema,
+  DEMO_SCENARIOS,
+  DemoScenarioSchema,
+  formatCliHelp,
+  runCli,
+  type CliCommand,
+  type CliIoOptions,
+  type DemoScenario,
+} from './cli.js';

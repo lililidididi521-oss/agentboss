@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`17 / 18`（已完成 Milestone 1–17，待启动 Milestone 18）
+> **当前进度**：`18 / 18`（已完成全部 Milestone 1–18）
 
 ---
 
@@ -108,7 +108,7 @@
 - **交付范围**：`skill-packs/tabular-data-cleaning/`、`skill-packs/viral-content-pipeline/`、`tests/skill-packs-extended.test.ts`。
 - **TDD 验收标准**：验证不改动任何核心调度代码即可加载运行两张新卡带，分别通过脏数据清洗纠错与脚本结构驳回返工的端到端集成测试。
 
-### [ ] 待完成 · Milestone 18：实时终端看板（TUI）、完整 CLI 命令集与本地 HTTP/SSE 服务
+### [x] 已完成 · Milestone 18：实时终端看板（TUI）、完整 CLI 命令集与本地 HTTP/SSE 服务
 - **目标**：交付高颜值实时终端监控面板、完整 CLI 入口（`demo` / `init` / `packs` / `run` / `status` / `serve`）、本地 HTTP + SSE 事件服务、公开 SDK 导出与完整 `README.md`。
 - **交付范围**：`src/ui/terminal-dashboard.ts`、`src/server/http-server.ts`、`src/cli.ts`、`src/index.ts`、`README.md`、`tests/cli-and-server.test.ts`。
 - **TDD 验收标准**：自动化测试验证本地 HTTP/SSE 所有端点响应及干净关闭；CLI 子进程实跑 `demo`、`packs`、`init`、`status` 均退出码 0、全量测试 100% 通过且零警告零泄漏。

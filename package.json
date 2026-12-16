@@ -5,6 +5,9 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "bin": {
+    "agentboss": "./dist/cli.js"
+  },
   "engines": {
     "node": ">=22.0.0"
   },
