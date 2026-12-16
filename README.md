@@ -1,93 +1,271 @@
+<div align="center">
+
 # AgentBoss
 
-> **0-Token Deterministic Meta-Agent Orchestrator** — 替人类当包工头管 Agent。
+### **Stop burning 5x tokens on naive sub-agents.**
 
-`agentboss` 是一个开源工业级元代理调度器（CLI + 本地可观测服务 + TypeScript SDK），用纯代码确定性状态机（Tier-0，0 Token）调度多代理 DAG 任务，彻底根治上下文滚雪球烧钱、子代理偷懒瞎报喜、CLI 交互弹窗假死、并行改文件打架与业务强耦合五大顽疾。
+**The 0-Token Deterministic Meta-Agent Orchestrator** — Surgical `<500-token` context slicing, 3-tier cost routing, physical Git worktree isolation, watchdog process-tree killing, and Read/Write-Separated Blind QA for coding, data, research, and content workflows.
 
----
+[English](./README.md) · [简体中文](./README_CN.md) · [Benchmark Suite](./benchmarks/README.md) · [Architecture Spec](./SPEC.md) · [Contributing](./CONTRIBUTING.md)
 
-## 核心特性
+[![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](./LICENSE)
+[![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22.0-339933.svg)](https://nodejs.org/)
+[![TypeScript Strict](https://img.shields.io/badge/TypeScript-Strict%20ESM-3178C6.svg)](./tsconfig.json)
+[![Control Loop](https://img.shields.io/badge/FSM%20Control%20Plane-0%20Tokens-8957E5.svg)](#core-architecture)
+[![Zero Handle Leaks](https://img.shields.io/badge/Tests-21%2F21%20Suites%20Zero--Leak-1F6FEB.svg)](./scripts/run-tests.mjs)
 
-1. **极致省 Token（0-Token 调度主循环 + 外科手术上下文切片）**
-   - DAG 拓扑推进、并发排班、锁队列、预算拦截与 Gate 1 验收 100% 由纯 TypeScript 确定性状态机执行（`orchestratorLlmTokens === 0`）。
-   - 严禁转发聊天历史：每次派单仅通过切片器生成 `< 500 Tokens` 的 `TaskPacket` + 本地文件路径指针，交工仅收 `< 200 Tokens` 的 `Receipt`。
-   - **三级模型路由（Tier-0 / Tier-1 / Tier-2）**：常规任务默认下沉 Tier-1 廉价/本地模型，仅在初始拆单、失败自动升档重试或重试耗尽后的异常仲裁（每任务至多 1 次）时按预算唤醒 Tier-2 顶级模型。
-2. **读写分离双层铁面验收（Gate 1 + Gate 2 Blind QA）**
-   - Worker 永远无权声明 `DONE`（Schema 硬编码禁止 `DONE`，仅允许 `SUBMITTED | BLOCKED | FAILED`）。
-   - **Gate 1（0 Token 确定性机检）**：自动校验交付文件存在、非空字节、JSON/CSV Schema、正则、受看门狗保护的测试命令与外链存活；不通过直接秒拒，省下 100% 盲审 Token。
-   - **Gate 2（只读盲审微代理）**：严格的信息隔离墙（Iron Curtain）只读取任务目标、验收标准、Gate 1 摘要与最终产物切片（`<= 5000 chars`），**绝不读取 Worker 日志或辩解**，零写权限。
-3. **并发隔离、看门狗与多层熔断**
-   - `WriteScopeLockManager` 静态 + 运行时写范围互斥锁与路径越界防线。
-   - `GitWorktreeManager` 为代码类并行任务自动分配隔离 worktree 与临时分支，双闸门通过后串行 `git merge --no-ff` 合入，冲突自动 `merge --abort` 并 `finally` 彻底回收。
-   - `runGuardedProcess` + `LoopBreaker`：强制关闭 `stdin`、注入无头非交互参数、硬超时/静默心跳超时/交互弹窗（`[y/N]`、`Press any key` 等）毫秒级进程树强杀，连续 3 次同错误指纹自动熔断。
-4. **跨界插拔卡带（Domain-Agnostic Skill Packs）**
-   - 内置 4 大开箱即用跨界工种卡带，并支持项目级（`.agentboss/skill-packs/`）与配置级目录热发现覆盖：
-     - `software-engineering`：软件工程与代码补丁（Git Worktree + 单测 + 盲审）
-     - `deep-research`：深度联网调研与来源核查（Task Sandbox + 外链核验 + 反幻觉盲审）
-     - `tabular-data-cleaning`：表格脏数据清洗与分析（CSV/JSON Schema 校验 + 统计口径核对）
-     - `viral-content-pipeline`：爆款长文/视频脚本流水线（结构分镜正则 + 反 AI 水话盲审）
+</div>
 
 ---
 
-## 环境要求与安装
+## Why AgentBoss Exists
 
-- Node.js `>= 22.0.0`
-- pnpm（开发构建）
+Most multi-agent frameworks fail in production for five brutal reasons:
+
+| Pain Point in Existing Frameworks | How AgentBoss Solves It at the Architecture Level |
+| :--- | :--- |
+| **1. Token Snowballing (`5x–8x` burn)** — LLM supervisors + forwarding full chat histories & entire repos across every wave. | **0-Token Tier-0 FSM** (`orchestratorLlmTokens === 0`) + **Surgical Slicer** emitting `<500-token` `TaskPacket` + read-only file pointers + `<200-token` `Receipt`. |
+| **2. Workers Lying About `DONE`** — Sub-agents leave `TODO` stubs, broken math, or untested code and self-declare victory. | **Read/Write Verification Separation** — Schema literally forbids `DONE` (`SUBMITTED \| BLOCKED \| FAILED` only). **Gate 1 (0-Token scripts)** + **Gate 2 (Read-Only Blind QA behind an Iron Curtain)** decide `DONE`. |
+| **3. Interactive CLI Hangs & Runaway Loops** — Background `claude`/`codex`/`opencode` processes freeze on `[y/N]` prompts or loop endlessly. | **Process-Tree Watchdog + `LoopBreaker`** — Closes `stdin`, injects headless flags, kills interactive prompts & silent hangs across the full process tree, trips circuit breaker after 3 identical error fingerprints. |
+| **4. Parallel File Collisions** — Concurrent agents clobber the same files and corrupt branches. | **`WriteScopeLockManager` + `GitWorktreeManager`** — Conservative glob/directory overlap locking + isolated per-task Git worktrees with serialized `--no-ff` merges & clean conflict rollback. |
+| **5. Code-Only Lock-In** — Hardcoded to software engineering and cannot run cross-domain workflows. | **Declarative Skill Packs** — Drop a `pack.yaml` + `SKILL.md` card to teach AgentBoss data cleaning, deep research, video scripts, legal review, or any new profession in 5 minutes. |
+
+---
+
+## Real Live Benchmark Results (Reproducible)
+
+> Measured live via [`benchmarks/run-benchmark.mjs`](./benchmarks/run-benchmark.mjs) across **3 standardized cross-domain tasks** (**44 hidden deterministic ground-truth assertions**):
+> **Code Repair** (16 checks) · **Multi-Source Data Cleaning** (14 checks) · **Structured Architecture Proposal** (14 checks).
+> Models: `Tier-1 = gemini-4-carbon-low`, `Tier-2 = gemini-4-neon-low`. Full raw JSON telemetry: [`benchmarks/results/benchmark-report.json`](./benchmarks/results/benchmark-report.json).
+
+![AgentBoss Golden Benchmark Overview](./benchmarks/results/benchmark-overview.svg)
+
+### 3-Way Executive Comparison
+
+| Architecture | First-Pass Acceptance | Ground-Truth Score | Total Tokens (3 Tasks) | Orchestrator Control Tokens | Blended Cost (USD) | Wall Time |
+| :--- | :---: | :---: | ---: | ---: | ---: | ---: |
+| **Naive Full-Context Sub-Agent** (LLM supervisor + full history) | 3/3 (100.0%) | 100.0 / 100 | 148,491 | 80,941 | $0.3250 | 402.9s |
+| **Single Monolithic LLM** (Flagship Tier-2 all-in-one) | 3/3 (100.0%) | 100.0 / 100 | 50,156 | 0 | $0.2161 | 242.8s |
+| **AgentBoss (0-Token FSM + Slicer + Blind QA)** | **3/3 (100.0%)** | **100.0 / 100** | **39,624** | **0** | **$0.0307** | **249.0s** |
+
+- **Up to `5.75x` fewer tokens (`-82.6%`)** on Multi-Source Data Cleaning (`39,713 -> 6,907` tokens) and **`-73.3%` (`3.75x` fewer tokens)** across the full 3-domain suite vs Naive Full-Context Sub-Agents.
+- **`-90.6%` USD cost (`10.6x` cheaper)** vs Naive Full-Context Sub-Agents (`$0.3250 -> $0.0307`) and **`-85.8%` USD cost (`7.0x` cheaper)** vs Single Monolithic Flagship LLM (`$0.2161 -> $0.0307`).
+- **`0` Orchestrator Control Tokens** vs **`80,941` tokens** burned purely on LLM supervisor chatter in Naive Sub-Agents.
+- **`38.2%` faster wall-clock execution** than Naive Full-Context Sub-Agents (`249.0s` vs `402.9s`) — including **1 live self-healed `Tier-1 -> Tier-2` auto-escalation** on `Code Repair`!
+
+### Per-Domain Breakdown
+
+| Domain | Single Monolithic LLM | Naive Full-Context Sub-Agent | AgentBoss (0-Token FSM) | Token Savings vs Naive | Cost Savings vs Naive |
+| :--- | :--- | :--- | :--- | :---: | :---: |
+| **Code Repair** (`16/16` checks) | 18,086 tok · `$0.0777` | 51,854 tok · `$0.1067` | **16,518 tok · `$0.0187`** *(1 live auto-escalation)* | **-68.1%** (`3.14x`) | **-82.5%** |
+| **Multi-Source Data Cleaning** (`14/14` checks) | 10,135 tok · `$0.0281` | 39,713 tok · `$0.0777` | **6,907 tok · `$0.0039`** | **-82.6%** (`5.75x`) | **-95.0%** |
+| **Structured Proposal** (`14/14` checks) | 21,935 tok · `$0.1104` | 56,924 tok · `$0.1406` | **16,199 tok · `$0.0082`** | **-71.5%** (`3.51x`) | **-94.2%** |
+
+<details>
+<summary><b>Click to expand Per-Domain Token & Cost Visualizations + Reproduction Commands</b></summary>
+
+![Per-Domain Token Consumption](./benchmarks/results/token-breakdown.svg)
+
+![Quality Matrix and Blended Cost](./benchmarks/results/quality-and-cost.svg)
 
 ```bash
-pnpm install
-pnpm run build
+# Reproduce LIVE with your own OpenAI / DeepSeek / Anthropic / Gemini API key (.env):
+node benchmarks/run-benchmark.mjs --mode api
+
+# Reproduce LIVE with local authenticated CLI (agy / claude):
+node benchmarks/run-benchmark.mjs --mode cli --cli-preset agy
+
+# Run zero-key deterministic CI replay verification:
+pnpm run benchmark:replay
+```
+
+</details>
+
+---
+
+## Core Architecture
+
+Every scheduling tick runs inside a **0-Token TypeScript Finite State Machine**. Workers never see conversation history and can **never** transition a task to `DONE`:
+
+```mermaid
+flowchart TD
+  USER["User Goal / DAG Plan"] --> PLANNER["One-Shot Planner (Tier-2, runs once)"]
+  PLANNER --> FSM["0-Token Deterministic FSM Orchestrator (Tier-0 · 0 Tokens)"]
+
+  subgraph ControlPlane["Tier-0 Pure-Code Control Plane ($0 / 0 Tokens)"]
+    FSM --> LEDGER["Budget Ledger & Circuit Breaker (maxTotalUsd / maxTokens)"]
+    FSM --> LOCK["WriteScope Lock & Git Worktree Isolator"]
+    FSM --> SLICER["Surgical Context Slicer (TaskPacket < 500 Tokens + File Pointers)"]
+    FSM --> ROUTER["3-Tier Model Router (Tier-1 default -> Tier-2 on failure)"]
+  end
+
+  SLICER --> WORKER["Scoped Worker: API + MCP or Watchdog-Guarded CLI (claude / codex / opencode / agy)"]
+  WORKER -->|"Receipt < 200 Tokens (SUBMITTED only, NEVER DONE)"| GATE1["Gate 1: Deterministic Script Verifier (Tier-0 · 0 Tokens)"]
+  WORKER -.->|"Raw stdout/stderr logs isolated on disk"| DISK[".agentboss/runs/<runId>/logs/"]
+
+  GATE1 -->|"FAIL (skips Gate 2, saves 100% QA tokens)"| RETRY["RETRY_SCHEDULED -> Escalate Tier-1 to Tier-2"]
+  GATE1 -->|"PASS"| GATE2["Gate 2: Read-Only Blind QA (Iron Curtain: NEVER sees Worker logs/excuses)"]
+
+  GATE2 -->|"REJECT + structured defects"| RETRY
+  RETRY -->|"Retries exhausted (max 1x)"| ARB["Tier-2 Exception Arbitrator"]
+  ARB -->|"Approve guided retry"| FSM
+  ARB -->|"Abort"| CB["CIRCUIT_BROKEN"]
+  RETRY --> FSM
+
+  GATE2 -->|"PASS"| MERGE["Serialized git merge --no-ff & Worktree Cleanup"]
+  MERGE --> DONE["DONE (Verified Deliverables)"]
+```
+
+### Strict Architectural Invariants
+
+1. **Zero LLM Calls in the Control Loop**: DAG wave dispatch, write-scope conflict queueing, retry accounting, budget enforcement, and Gate 1 checks always consume `0` tokens.
+2. **Hard `<500-Token` `TaskPacket` Budget**: Progressive deterministic compression (`lastRejection` -> `inputs.summary` -> `expectedOutputs.description` -> `acceptanceCriteria`); rejects dispatch if uncompressible.
+3. **Iron Curtain Blind QA**: Gate 2 receives ONLY `goal`, `acceptanceCriteria`, `Skill Pack` checklist, Gate 1 summary, and truncated artifact slices (`<= 5,000 chars`) — **zero worker logs, zero chain-of-thought, zero write/shell tools**.
+4. **Cross-Platform Process-Tree Watchdog**: Runs on Windows & POSIX with closed `stdin`, debounced interactive prompt hunting (`[y/N]`, `Press any key`, `Do you want to proceed?`), anti-spinner idle detection, hard timeout, and full grandchild process-tree termination.
+
+---
+
+## 30-Second One-Line Quickstart
+
+**Requirements**: Node.js `>= 22.0.0`
+
+### 1. Zero-Key Instant Demo (Runs in 30 Seconds)
+
+```bash
+npx agentboss demo
+```
+
+Watch AgentBoss execute a 3-task cross-domain DAG (`tabular-data-cleaning` + `deep-research` in parallel -> `viral-content-pipeline`) right in your terminal:
+- Live terminal dashboard displaying `FSM Control: 0 tokens` and real-time budget burn;
+- `viral-script` Draft #1 gets **caught & rejected by Gate 2 Blind QA** -> automatically escalates `tier-1 -> tier-2` -> passes on Attempt #2;
+- Full state snapshot, packets, receipts, and logs persisted under `.agentboss/runs/<runId>/`.
+
+Test the hard budget circuit breaker in one line:
+
+```bash
+npx agentboss demo --max-usd 0.0001
+```
+
+### 2. Run on Real Work in 1 Minute
+
+```bash
+# Option A: Drop ONE API key into .env (DeepSeek / OpenAI / Anthropic / Gemini / OpenRouter / Ollama)
+cp .env.example .env
+# Edit .env -> set DEEPSEEK_API_KEY=... (or OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY)
+npx agentboss init
+npx agentboss run "Refactor src/parser.ts and add unit tests covering malformed UTF-8 inputs"
+
+# Option B: Zero extra API keys — orchestrate your locally authenticated CLI agent!
+npx agentboss run --engine cli --cli-preset claude "Clean raw_sales.csv and write reconciliation.json"
 ```
 
 ---
 
-## 30 秒极速体验（零 API Key）
+## Built-In Cross-Domain Skill Packs
 
-构建完成后，直接运行离线多工种端到端演示：
+Inspect all installed packs anytime with `npx agentboss packs`:
 
-```bash
-node dist/cli.js demo
-```
-
-演示会自动执行一个 3 任务跨界 DAG（`tabular-data-cleaning` 与 `deep-research` 并行执行，汇合至 `viral-content-pipeline`），实时呈现：
-- 终端实时看板（进度条、任务状态、预算与 `FSM Control: 0 tokens`）；
-- `viral-script` 第 1 次草稿被 **Gate 2 Blind QA 铁面打回（REJECT）** → 自动从 `tier-1` 升档至 `tier-2` → 第 2 次返工通过（PASS）；
-- 全量运行状态、派单包、回执、产物与日志落盘至 `.agentboss/runs/<runId>/`。
-
-测试预算超支熔断同样一行搞定：
-
-```bash
-node dist/cli.js demo --max-usd 0.0001
-```
+| Skill Pack ID | Domain | Default Tier | Isolation Mode | Gate 1 (0-Token) + Gate 2 (Blind QA) |
+| :--- | :--- | :---: | :---: | :--- |
+| `software-engineering` | Scoped code fixes & tests | `tier-1` -> `tier-2` | `git-worktree` | Rejects `TODO`/empty `catch`, runs real tests/typecheck; blind diff audit |
+| `tabular-data-cleaning` | Dirty CSV/JSON ETL & reconciliation | `tier-1` | `task-sandbox` | Validates RFC-4180 CSV schema, non-empty cells, strict JSON keys; statistical reconciliation audit |
+| `deep-research` | Multi-source research & proposals | `tier-1` | `task-sandbox` | Enforces min depth + concurrent `urls_alive` verification; anti-hallucination citation audit |
+| `viral-content-pipeline` | High-retention articles & video scripts | `tier-1` -> `tier-2` | `task-sandbox` | Enforces section/timestamp regex + anti-AI-fluff filter; 3-second hook & pacing audit |
 
 ---
 
-## CLI 命令手册
+## How to Write a Skill Pack in 5 Minutes
 
-| 命令 | 说明 | 常用示例 |
+You do **not** need to touch a single line of TypeScript to teach AgentBoss a brand-new profession. A Skill Pack is just **two declarative files** (`SKILL.md` + `pack.yaml`) dropped into `.agentboss/skill-packs/<your-pack-id>/`!
+
+Let's teach AgentBoss to become a **Legal Contract Reviewer** in 5 minutes:
+
+### Step 1: Create the folder
+
+```bash
+mkdir -p .agentboss/skill-packs/contract-reviewer
+```
+
+### Step 2: Write the Markdown Rule Card (`SKILL.md`, `<= 800 chars`)
+
+```markdown
+<!-- .agentboss/skill-packs/contract-reviewer/SKILL.md -->
+# Legal Contract Reviewer Skill Pack
+
+1. Read the target contract and company legal playbook via `read_file`.
+2. Flag every high-risk clause: uncapped liability, auto-renewal traps, unilateral IP assignment, and >30-day data retention.
+3. Quote exact section numbers verbatim; never invent clauses or cite statutes not present in source files.
+4. Output a structured Markdown risk matrix plus concrete redline replacement language strictly inside `writeScope`.
+5. Return `SUBMITTED` only after every required section is complete; report `BLOCKED` if source pages are missing.
+```
+
+### Step 3: Declare Tools & Dual Verification Gates (`pack.yaml`)
+
+```yaml
+# .agentboss/skill-packs/contract-reviewer/pack.yaml
+id: contract-reviewer
+name: Legal Contract Risk Auditor
+description: Reviews vendor MSAs and DPAs against company playbooks with zero shell access and blind clause-grounding QA.
+version: 1.0.0
+defaultTier: tier-1
+defaultEngine: api
+isolation: task-sandbox
+allowedTools:
+  - read_file
+  - write_file
+  - list_dir          # Notice: NO run_command / shell tool — strictly least-privilege!
+mcpServers: []
+scriptChecks:         # Gate 1 (0 Tokens): deterministic structure & anti-fluff checks
+  - type: min_bytes
+    target: '@format:markdown'
+    minBytes: 400
+  - type: regex_match
+    target: '@format:markdown'
+    pattern: '## High-Risk Clauses'
+    mustMatch: true
+  - type: regex_match
+    target: '@format:markdown'
+    pattern: '## Proposed Redlines'
+    mustMatch: true
+blindQaChecklist:     # Gate 2 (Read-Only Blind QA behind Iron Curtain)
+  - Every flagged risk quotes an exact section number from the input contract.
+  - Zero fabricated clauses or unsupported legal assumptions.
+  - Each high-risk finding includes concrete, copy-pasteable redline wording.
+maxRetries: 2
+blindQaEnabled: true
+```
+
+### Step 4: Hot-Discover & Run Immediately (Zero Rebuild!)
+
+```bash
+npx agentboss packs --id contract-reviewer
+npx agentboss run "Audit vendor_msa.md against legal_playbook.md and output out/contract_audit.md"
+```
+
+> **Security Built-In**: AgentBoss automatically rejects any `.js`/`.ts`/`.sh`/`.ps1` executable scripts placed inside a Skill Pack folder and hot-merges packs in strict override priority: `Built-in` -> `Project (.agentboss/skill-packs/)` -> `Config (skillPackDirs)`.
+
+---
+
+## CLI Command Reference & Local Observability Server
+
+| Command | Description | Example |
 | :--- | :--- | :--- |
-| `agentboss demo` | 零 Key 离线全链路演示（支持 `--scenario all\|software\|research\|data\|content`、`--max-usd`、`--json`） | `node dist/cli.js demo` |
-| `agentboss init` | 在项目根目录生成标准 `agentboss.config.yaml` 模板（`--force` 覆盖） | `node dist/cli.js init` |
-| `agentboss packs` | 列出所有已发现的 Skill Pack 卡带（支持 `--id <packId>`、`--json`） | `node dist/cli.js packs` |
-| `agentboss run` | 执行 `--plan <file.json\|yaml>` 或自动拆单执行自然语言目标 `"<goal>"` | `node dist/cli.js run --plan ./plan.json --engine mock` |
-| `agentboss status` | 查看所有落盘运行记录或单次运行详情（支持 `<runId>`、`--latest`、`--json`） | `node dist/cli.js status --latest` |
-| `agentboss serve` | 启动本地只读 HTTP + SSE 可观测服务（默认 `127.0.0.1:4318`） | `node dist/cli.js serve --port 4318` |
+| `agentboss demo` | Zero-key offline multi-domain walkthrough (`--scenario all\|software\|research\|data\|content`) | `npx agentboss demo` |
+| `agentboss init` | Generate a starter `agentboss.config.yaml` (`--force` to overwrite) | `npx agentboss init` |
+| `agentboss packs` | List discovered Skill Packs or inspect one pack (`--id <packId>`, `--json`) | `npx agentboss packs` |
+| `agentboss run` | Run a DAG plan file (`--plan`) or auto-plan & run a natural language goal | `npx agentboss run --plan ./plan.yaml` |
+| `agentboss status` | Inspect persisted run snapshots, budgets, and artifacts (`--latest`, `--json`) | `npx agentboss status --latest` |
+| `agentboss serve` | Start local read-only HTTP + SSE observability server (`127.0.0.1:4318`) | `npx agentboss serve --port 4318` |
+
+**Local HTTP + SSE Endpoints** (`agentboss serve`):
+- `GET /health` — runtime health, version, active SSE streams, persisted runs & pack count
+- `GET /skill-packs` — discovered Skill Packs & override precedence report
+- `GET /runs` · `GET /runs/:runId` — persisted run snapshots, packets & receipts
+- `GET /events` — Server-Sent Events real-time stream (`?runId=<id>`, `?replay=1`, `Last-Event-ID`)
 
 ---
 
-## 本地 HTTP + SSE 可观测接口
-
-启动 `agentboss serve` 后默认提供以下只读/事件端点：
-
-- `GET /health`：服务健康状态、运行时版本、活跃 SSE 客户端数、落盘运行数与卡带数
-- `GET /skill-packs`：热发现的 Skill Pack 清单与目录扫描报告
-- `GET /runs`：所有历史/进行中运行摘要列表（按更新时间倒序）
-- `GET /runs/:runId`：单次运行完整状态快照、派单包与回执索引
-- `GET /events`：Server-Sent Events 实时事件流（支持 `?runId=<id>` 过滤、`?replay=1` 或 `Last-Event-ID` 断线重放）
-
----
-
-## TypeScript SDK 编程接入
+## TypeScript SDK Usage
 
 ```ts
 import {
@@ -129,7 +307,7 @@ try {
       },
     ],
   });
-  console.log(result.status, result.budget.orchestratorLlmTokens);
+  console.log(result.status, 'FSM tokens:', result.budget.orchestratorLlmTokens); // COMPLETED FSM tokens: 0
 } finally {
   detach();
   dashboard.stop();
@@ -138,18 +316,22 @@ try {
 
 ---
 
-## 开发与验证
+## Development & Verification
 
 ```bash
-pnpm run typecheck   # 严格模式 TypeScript 静态检查（源码 + 测试，零警告）
-pnpm run build       # 构建 ESM + 类型声明至 dist/
-pnpm test            # 隔离执行全量自动化测试 + 零句柄/进程泄漏校验
+pnpm install
+pnpm run typecheck          # Strict TypeScript check (src + tests, 0 warnings)
+pnpm run build              # Compile ESM + .d.ts declarations to dist/
+pnpm test                   # Isolated test suite with strict zero handle/process leak guard
+pnpm run benchmark:replay   # Zero-key CI verification of the Golden Benchmark Suite
+pnpm run pack:check         # Dry-run verify npm publish tarball
 ```
 
----
+## Documentation & Governance
 
-## 架构文档
-
-- [SPEC.md](./SPEC.md) — 系统架构宪章、FSM 状态图与 JSON Schema 规范
-- [AGENTS.md](./AGENTS.md) — 工程开发最高铁律（TDD、零假货、严苛类型、零泄漏）
-- [ROADMAP.md](./ROADMAP.md) — 18 关原子里程碑开发地图
+- [SPEC.md](./SPEC.md) — System Architecture Charter, FSM state diagram & strict JSON Schemas
+- [AGENTS.md](./AGENTS.md) — Engineering Iron Laws (TDD, zero stubs, strict TS, zero leaks)
+- [ROADMAP.md](./ROADMAP.md) — 18/18 Completed Atomic Engineering Milestones
+- [benchmarks/README.md](./benchmarks/README.md) — Golden Benchmark methodology & reproduction guide
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — Contributor guide & Skill Pack PR checklist
+- [LICENSE](./LICENSE) — MIT License
