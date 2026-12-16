@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, Typecheck & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Strict TypeScript typecheck (src + tests)
+        run: pnpm run typecheck
+
+      - name: Build ESM dist & type declarations
+        run: pnpm run build
+
+      - name: Run full isolated test suite (with zero-leak verification)
+        env:
+          AGENTBOSS_TEST_TIMEOUT_MS: '120000'
+        run: pnpm test
+
+      - name: Smoke-test CLI demo & Skill Pack discovery
+        run: |
+          node dist/cli.js --version
+          node dist/cli.js packs --json
+          node dist/cli.js demo --no-color
+
+      - name: Verify npm publish tarball contents
+        run: npm pack --dry-run

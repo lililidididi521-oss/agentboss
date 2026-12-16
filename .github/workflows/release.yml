@@ -1,0 +1,131 @@
+name: Release & Publish
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  verify:
+    name: Pre-Release Quality Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run strict typecheck, build, and full test suite
+        run: |
+          pnpm run typecheck
+          pnpm run build
+          pnpm test
+          node dist/cli.js demo --no-color
+
+      - name: Pack npm distribution tarball & portable CLI archive
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          TAG_NAME="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.tag }}" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          fi
+
+          TARBALL=$(npm pack --pack-destination release-assets | tail -n 1)
+          echo "Packed npm tarball: ${TARBALL}"
+
+          # Build self-contained portable directory (dist + skill-packs + prod deps)
+          PORTABLE_DIR="release-assets/agentboss-${TAG_NAME}-portable"
+          mkdir -p "${PORTABLE_DIR}"
+          cp -r dist skill-packs package.json README.md README_CN.md LICENSE .env.example "${PORTABLE_DIR}/"
+          npm --prefix "${PORTABLE_DIR}" install --omit=dev --ignore-scripts --no-audit --no-fund
+          tar -czf "release-assets/agentboss-${TAG_NAME}-portable.tar.gz" -C release-assets "agentboss-${TAG_NAME}-portable"
+          rm -rf "${PORTABLE_DIR}"
+
+          (cd release-assets && sha256sum *.tgz *.tar.gz > SHA256SUMS.txt)
+          ls -la release-assets
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets/*
+
+  github-release:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/*.tgz
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS.txt
+
+  publish-npm:
+    name: Publish to npm Registry
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js 22 (npm registry)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: pnpm
+
+      - name: Install & Build
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Publish package to npm (if NPM_TOKEN is configured)
+        shell: bash
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish (GitHub Release tarball is still published)."
+            exit 0
+          fi
+          npm publish --provenance --access public

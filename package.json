@@ -1,12 +1,54 @@
 {
   "name": "agentboss",
-  "version": "0.1.0",
-  "description": "Meta-Agent Orchestrator CLI and local service",
+  "version": "1.0.0",
+  "description": "0-Token Deterministic Meta-Agent Orchestrator — Stop burning 5x tokens on naive sub-agents.",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "agentboss": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skill-packs",
+    "README.md",
+    "README_CN.md",
+    "LICENSE",
+    ".env.example"
+  ],
+  "keywords": [
+    "ai-agents",
+    "multi-agent",
+    "orchestrator",
+    "meta-agent",
+    "llm",
+    "mcp",
+    "fsm",
+    "token-optimization",
+    "blind-qa",
+    "cli",
+    "typescript",
+    "claude-code",
+    "codex"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agentboss-dev/agentboss.git"
+  },
+  "homepage": "https://github.com/agentboss-dev/agentboss#readme",
+  "bugs": {
+    "url": "https://github.com/agentboss-dev/agentboss/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -14,7 +56,12 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "test": "node scripts/run-tests.mjs"
+    "test": "node scripts/run-tests.mjs",
+    "demo": "node dist/cli.js demo",
+    "benchmark": "node benchmarks/run-benchmark.mjs",
+    "benchmark:replay": "node benchmarks/run-benchmark.mjs --mode replay --out .agentboss/benchmark-replay",
+    "pack:check": "npm pack --dry-run",
+    "prepublishOnly": "pnpm run typecheck && pnpm run build && pnpm test"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
