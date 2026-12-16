@@ -41,11 +41,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/agentboss-dev/agentboss.git"
+    "url": "git+https://github.com/lililidididi521-oss/agentboss.git"
   },
-  "homepage": "https://github.com/agentboss-dev/agentboss#readme",
+  "homepage": "https://github.com/lililidididi521-oss/agentboss#readme",
   "bugs": {
-    "url": "https://github.com/agentboss-dev/agentboss/issues"
+    "url": "https://github.com/lililidididi521-oss/agentboss/issues"
   },
   "publishConfig": {
     "access": "public"

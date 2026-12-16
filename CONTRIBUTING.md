@@ -9,7 +9,7 @@ Thank you for helping build **AgentBoss** — the 0-Token Deterministic Meta-Age
 **Prerequisites**: Node.js `>= 22.0.0`, `pnpm` `>= 9.x`, and Git.
 
 ```bash
-git clone https://github.com/agentboss-dev/agentboss.git
+git clone https://github.com/lililidididi521-oss/agentboss.git
 cd agentboss
 pnpm install
 pnpm run typecheck
