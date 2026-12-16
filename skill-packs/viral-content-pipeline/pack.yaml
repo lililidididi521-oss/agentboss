@@ -1,0 +1,22 @@
+id: viral-content-pipeline
+name: Viral Content & Video Script Pipeline
+description: Produces high-retention topic outlines, long-form drafts, and timed video storyboard scripts inside a task sandbox with structural regex gates and anti-fluff blind QA.
+version: 1.0.0
+defaultTier: tier-1
+defaultEngine: api
+isolation: task-sandbox
+allowedTools:
+  - read_file
+  - write_file
+  - list_dir
+  - web_search
+mcpServers: []
+scriptChecks: []
+blindQaChecklist:
+  - Opening 3-second hook is concrete, tension-driven, and grabs attention immediately without a generic warm-up.
+  - Pacing stays tight with high information density; every beat or storyboard scene advances a concrete visual or insight.
+  - Contains zero generic AI-fluff clichés (e.g. "in this fast-paced digital era", "as everyone knows", "seamless synergy", "in conclusion").
+  - Required section headings, storyboard timing markers, length range, and call-to-action (CTA) are complete and consistent.
+  - Concrete claims, examples, and tone match every acceptance criterion strictly within declared writeScope.
+maxRetries: 2
+blindQaEnabled: true

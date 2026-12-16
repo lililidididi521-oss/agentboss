@@ -1,0 +1,22 @@
+id: tabular-data-cleaning
+name: Tabular Data Cleaning & Analysis
+description: Cleans dirty CSV/JSON datasets inside an isolated task sandbox, enforcing deterministic schema and non-empty cell gates plus blind statistical reconciliation audits.
+version: 1.0.0
+defaultTier: tier-1
+defaultEngine: api
+isolation: task-sandbox
+allowedTools:
+  - read_file
+  - write_file
+  - list_dir
+  - run_command
+mcpServers: []
+scriptChecks: []
+blindQaChecklist:
+  - Cleaning methodology and filtering rules are explicitly stated and strictly consistent with output CSV/JSON rows.
+  - Summary metrics (row counts, dropped counts, totals, averages, group aggregates) reconcile exactly with the cleaned dataset.
+  - Output CSV/JSON schema contains zero empty headers, blank dirty cells, misaligned columns, or unhandled NaN/null placeholders.
+  - Numeric formats, ISO-8601 dates, and categorical values are normalized uniformly across all records.
+  - All expected outputs stay strictly inside writeScope and satisfy every acceptance criterion without fabricated data.
+maxRetries: 2
+blindQaEnabled: true

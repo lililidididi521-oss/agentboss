@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`16 / 18`（已完成 Milestone 1–16，待启动 Milestone 17）
+> **当前进度**：`17 / 18`（已完成 Milestone 1–17，待启动 Milestone 18）
 
 ---
 
@@ -103,7 +103,7 @@
 - **交付范围**：`src/skill-packs/registry.ts`、`skill-packs/software-engineering/`、`skill-packs/deep-research/`、`tests/skill-packs-core.test.ts`。
 - **TDD 验收标准**：验证热发现与同名覆盖优先级、`SKILL.md` 长度上限校验，以及两张卡带在 Mock Worker + 双闸门下的完整端到端跑通。
 
-### [ ] 待完成 · Milestone 17：跨界卡带——表格数据清洗 & 爆款内容/视频脚本流水线
+### [x] 已完成 · Milestone 17：跨界卡带——表格数据清洗 & 爆款内容/视频脚本流水线
 - **目标**：零修改核心底座，通过声明式配置交付内置卡带 ③ `tabular-data-cleaning`（脏 CSV/JSON 清洗 + Schema/空值确定性校验）与 ④ `viral-content-pipeline`（选题/大纲/分镜脚本 + 结构正则/字数校验 + 反水话盲审）。
 - **交付范围**：`skill-packs/tabular-data-cleaning/`、`skill-packs/viral-content-pipeline/`、`tests/skill-packs-extended.test.ts`。
 - **TDD 验收标准**：验证不改动任何核心调度代码即可加载运行两张新卡带，分别通过脏数据清洗纠错与脚本结构驳回返工的端到端集成测试。
