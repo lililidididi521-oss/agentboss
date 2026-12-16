@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`14 / 18`（已完成 Milestone 1–14，待启动 Milestone 15）
+> **当前进度**：`15 / 18`（已完成 Milestone 1–15，待启动 Milestone 16）
 
 ---
 
@@ -89,7 +89,7 @@
 - **交付范围**：`src/planner/planner.ts`、`tests/planner-and-arbitrator.test.ts`。
 - **TDD 验收标准**：验证合法 DAG 拆单解析、自环/多节点环检测必报错、缺失依赖必报错、异常仲裁三种裁决（升档重试/指导重试/中止熔断）正确解析。
 
-### [ ] 待完成 · Milestone 15：0-Token 确定性状态机与 DAG 并行总控引擎
+### [x] 已完成 · Milestone 15：0-Token 确定性状态机与 DAG 并行总控引擎
 - **目标**：实现严格状态转换表（禁止 `RUNNING -> DONE`）与完整 0-Token DAG 调度器，串联写范围锁、Worktree 隔离、双层门禁、失败升档、预算熔断与可恢复状态落盘。
 - **交付范围**：`src/engine/fsm.ts`、`src/engine/orchestrator.ts`、`tests/orchestrator-integration.test.ts`。
 - **TDD 验收标准**：Mock Worker 全链路集成测试覆盖：非法状态跳转必抛错、总控调度 `orchestratorLlmTokens === 0`、Gate 1 打回跳过盲审、Gate 2 打回自动升档、重叠写范围自动串行、整单预算超线立即熔断、重试耗尽触发仲裁后终结。

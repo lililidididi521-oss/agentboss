@@ -645,3 +645,35 @@ export {
   type ValidatedDagPlan,
   type ValidatedPlanGoalInput,
 } from './planner/planner.js';
+
+export {
+  FSM_ERROR_CODES,
+  FsmErrorCodeSchema,
+  InvalidStateTransitionError,
+  TASK_STATE_TRANSITIONS,
+  TERMINAL_TASK_STATES,
+  TaskFsm,
+  TaskTransitionRecordSchema,
+  assertValidTaskTransition,
+  canTransitionTaskState,
+  getAllowedNextTaskStates,
+  isTerminalTaskState,
+  type FsmErrorCode,
+  type InvalidStateTransitionErrorOptions,
+  type TaskTransitionRecord,
+  type TerminalTaskState,
+} from './engine/fsm.js';
+
+export {
+  DeterministicOrchestrator,
+  ORCHESTRATOR_ERROR_CODES,
+  OrchestratorError,
+  OrchestratorErrorCodeSchema,
+  type DeterministicOrchestratorOptions,
+  type OrchestratorErrorCode,
+  type OrchestratorEvent,
+  type OrchestratorEventListener,
+  type OrchestratorRunResult,
+  type RunPlanOptions,
+  type SkillPackSource,
+} from './engine/orchestrator.js';
