@@ -720,3 +720,39 @@ describe('Milestone 7: Forced finally cleanup & Mock Worker parallel integration
     }
   });
 });
+
+describe('Audit Hardening #3: Worktree writeScope audit & stale state recovery', () => {
+  it('blocks out-of-scope file modifications inside worktree instead of blindly running git add -A', async () => {
+    const { repoDir, cleanup } = createTempGitRepo('audit-scope');
+    const manager = new GitWorktreeManager({
+      projectRoot: repoDir,
+      runId: 'run-audit-scope',
+    });
+
+    try {
+      const wt = await manager.createWorktree({ taskId: 'task-rogue-wt', attempt: 1 });
+      writeRepoFile(wt.worktreePath, 'src/allowed.ts', 'export const ok = true;\n');
+      writeRepoFile(wt.worktreePath, 'package.json', '{"hacked":true}\n');
+
+      const audit = await manager.auditWorktreeWriteScope(wt, ['src/**']);
+      assert.equal(audit.ok, false);
+      assert.deepEqual(audit.outOfScopeFiles, ['package.json']);
+      assert.deepEqual(audit.inScopeFiles, ['src/allowed.ts']);
+
+      await assert.rejects(
+        () =>
+          manager.mergeWorktree(wt, {
+            verification: { gate1Passed: true, blindQaPassed: true },
+            writeScope: ['src/**'],
+            cleanupOnFinish: true,
+          }),
+        (error: unknown) =>
+          error instanceof GitWorktreeError && error.code === 'WRITE_SCOPE_VIOLATION',
+      );
+      assert.equal(existsSync(path.join(repoDir, 'package.json')), false);
+    } finally {
+      await manager.cleanupAll();
+      cleanup();
+    }
+  });
+});

@@ -454,7 +454,11 @@ describe('Milestone 18: Terminal Dashboard (TUI), Local HTTP/SSE Server & CLI', 
             assert.ok(output !== undefined);
             const targetPath = path.join(ctx.workingDir, output.path);
             mkdirSync(path.dirname(targetPath), { recursive: true });
-            writeFileSync(targetPath, '# Summary\nAll checks clean.\n', 'utf8');
+            writeFileSync(
+              targetPath,
+              '# Summary\n\n## Executive Overview\nAll deterministic orchestration checks completed cleanly with zero control-plane LLM tokens and verified disk persistence.\n',
+              'utf8',
+            );
             return {
               status: 'SUBMITTED',
               summary: 'Generated summary report.',
@@ -690,8 +694,8 @@ describe('Milestone 18: Terminal Dashboard (TUI), Local HTTP/SSE Server & CLI', 
             mkdirSync(path.dirname(targetPath), { recursive: true });
             const content =
               ctx.packet.attempt === 1
-                ? '# Draft\nInitial brief draft.\n'
-                : '# Executive Summary\nComprehensive verified deliverable.\n';
+                ? '# Draft\n\nInitial brief draft describing architecture milestones, throughput observations, and open validation items for the engineering team.\n'
+                : '# Executive Summary\n\nComprehensive verified deliverable covering deterministic FSM routing, zero-token control-plane telemetry, and bounded artifact verification.\n';
             writeFileSync(targetPath, content, 'utf8');
             return {
               status: 'SUBMITTED',

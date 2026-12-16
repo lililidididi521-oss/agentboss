@@ -6,10 +6,13 @@ import { describe, it } from 'node:test';
 import {
   DEFAULT_CONFIG_FILENAME,
   AgentBossConfigSchema,
+  applyEnvConfigOverrides,
   createDefaultConfig,
   generateConfigTemplate,
   loadConfig,
+  loadDotEnvFiles,
   parseConfigYaml,
+  parseDotEnv,
   requireModelApiKey,
   resolveEnvTemplate,
   resolveModelApiKey,
@@ -468,5 +471,85 @@ describe('Milestone 3: Three-tier ModelRouter (Tier-0 / Tier-1 / Tier-2)', () =>
         requestedTier: 'tier-0',
       }),
     );
+  });
+
+  it('parses .env files cleanly (including Windows paths, quotes, comments) and applies env overrides', () => {
+    const parsed = parseDotEnv(
+      [
+        '# Comment line',
+        'OPENAI_API_KEY=sk-test-123  # inline comment',
+        'export TIER1_MODEL="gpt-4o-mini"',
+        "CLAUDE_CLI_PATH='C:\\Users\\admin\\AppData\\Roaming\\npm\\claude.cmd'",
+        'OPENCODE_CLI_PATH=C:\\Users\\admin\\AppData\\Roaming\\npm\\opencode.cmd',
+        'EMPTY_VAR=',
+      ].join('\r\n'),
+    );
+
+    assert.equal(parsed['OPENAI_API_KEY'], 'sk-test-123');
+    assert.equal(parsed['TIER1_MODEL'], 'gpt-4o-mini');
+    assert.equal(parsed['CLAUDE_CLI_PATH'], 'C:\\Users\\admin\\AppData\\Roaming\\npm\\claude.cmd');
+    assert.equal(parsed['OPENCODE_CLI_PATH'], 'C:\\Users\\admin\\AppData\\Roaming\\npm\\opencode.cmd');
+    assert.equal(parsed['EMPTY_VAR'], '');
+
+    withTempDir((tempDir) => {
+      writeFileSync(
+        path.join(tempDir, '.env'),
+        [
+          'DEEPSEEK_API_KEY=ds-from-dotenv',
+          'CLAUDE_CLI_PATH=C:\\Tools\\claude.cmd',
+          'AGY_CLI_PATH=C:\\Tools\\agy.exe',
+          'AGENTBOSS_MAX_TOTAL_USD=3.5',
+        ].join('\n'),
+        'utf8',
+      );
+      writeFileSync(
+        path.join(tempDir, '.env.local'),
+        'OPENCODE_CLI_PATH=C:\\Tools\\opencode.cmd\n',
+        'utf8',
+      );
+
+      const mergedEnv = loadDotEnvFiles(tempDir, {
+        CLAUDE_CLI_PATH: 'C:\\Override\\claude.cmd',
+      });
+      assert.equal(mergedEnv['DEEPSEEK_API_KEY'], 'ds-from-dotenv');
+      assert.equal(mergedEnv['CLAUDE_CLI_PATH'], 'C:\\Override\\claude.cmd');
+      assert.equal(mergedEnv['OPENCODE_CLI_PATH'], 'C:\\Tools\\opencode.cmd');
+
+      const loaded = loadConfig({
+        projectRoot: tempDir,
+        env: {},
+        loadDotEnv: true,
+      });
+      assert.equal(loaded.config.models['tier-1'].provider, 'openai-compatible');
+      assert.equal(loaded.config.models['tier-1'].model, 'deepseek-chat');
+      assert.equal(loaded.config.models['tier-1'].apiKeyEnv, 'DEEPSEEK_API_KEY');
+      assert.equal(loaded.config.models['tier-2'].model, 'deepseek-reasoner');
+      assert.equal(loaded.config.models['tier-2'].apiKeyEnv, 'DEEPSEEK_API_KEY');
+      assert.equal(loaded.config.cli.presets['claude']?.command, 'C:\\Tools\\claude.cmd');
+      assert.equal(loaded.config.cli.presets['agy']?.command, 'C:\\Tools\\agy.exe');
+      assert.equal(loaded.config.cli.presets['opencode']?.command, 'C:\\Tools\\opencode.cmd');
+      assert.equal(loaded.config.budget.maxTotalUsd, 3.5);
+      assert.equal(loaded.resolvedEnv['DEEPSEEK_API_KEY'], 'ds-from-dotenv');
+
+      // Explicit TIER1_*/TIER2_* overrides always beat smart single-key defaults.
+      const custom = applyEnvConfigOverrides(createDefaultConfig(), {
+        DEEPSEEK_API_KEY: 'ds-key',
+        TIER1_PROVIDER: 'openai-compatible',
+        TIER1_MODEL: 'qwen-plus',
+        TIER1_BASE_URL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        TIER1_API_KEY: 'sk-custom-t1',
+        TIER2_PROVIDER: 'anthropic',
+        TIER2_MODEL: 'claude-sonnet-4-20250514',
+        TIER2_API_KEY: 'sk-ant-t2',
+        AGENTBOSS_ENGINE: 'cli',
+        AGENTBOSS_CLI_PRESET: 'claude',
+      });
+      assert.equal(custom.defaults.engine, 'cli');
+      assert.equal(custom.defaults.cliPreset, 'claude');
+      assert.equal(custom.models['tier-1'].model, 'qwen-plus');
+      assert.equal(custom.models['tier-1'].apiKeyEnv, 'TIER1_API_KEY');
+      assert.equal(custom.models['tier-2'].provider, 'anthropic');
+      assert.equal(custom.models['tier-2'].apiKeyEnv, 'TIER2_API_KEY');
+    });
   });
 });

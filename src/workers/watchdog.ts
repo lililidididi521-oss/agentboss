@@ -9,9 +9,11 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 export const DEFAULT_MAX_REPEATED_ERRORS = 3;
 export const DEFAULT_MAX_CAPTURED_OUTPUT_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_PROMPT_SCAN_WINDOW_CHARS = 1_024;
+export const DEFAULT_PROMPT_DEBOUNCE_MS = 800;
 
 const KILL_TREE_COMMAND_TIMEOUT_MS = 5_000;
 const POST_KILL_CLOSE_FALLBACK_MS = 500;
+const MAX_RECENT_PROGRESS_FRAMES = 4;
 
 export const NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = Object.freeze({
   CI: '1',
@@ -21,12 +23,13 @@ export const NON_INTERACTIVE_ENV: Readonly<Record<string, string>> = Object.free
 });
 
 export const DEFAULT_INTERACTIVE_PROMPT_PATTERNS: readonly RegExp[] = Object.freeze([
-  /\[(?:y\/n|Y\/n|y\/N|yes\/no)\]/u,
-  /\((?:y\/N|Y\/n|yes\/no)\)\s*[:?]?\s*$/imu,
-  /press any key/iu,
-  /allow\b[^\r\n]*command\?/iu,
-  /(?:^|[\r\n])\s*(?:continue|proceed|overwrite|confirm)\s*\?\s*(?:\[[ynYN/]+\]|\([ynYN/]+\))?\s*$/imu,
-  /(?:^|[\r\n])\s*(?:enter\s+)?(?:password|passphrase)\s*:\s*$/iu,
+  /\[(?:y\/n|Y\/n|y\/N|yes\/no)\]\s*[:?]?\s*$/u,
+  /\((?:y|n|y\/n|y\/N|Y\/n|yes\/no|yes\/no\/\[fingerprint\])\)\s*[:?]?\s*$/iu,
+  /press any key(?:\s+to\s+continue)?\.{0,3}\s*$/iu,
+  /allow\b[^\r\n]*command\?(?:[^\r\n]{0,80})?\s*$/iu,
+  /(?:^|\n)\s*(?:continue|proceed|overwrite|confirm|do you want to (?:proceed|continue))\s*\?\s*(?:\[[ynYN/]+\]|\([ynYN/]+\))?\s*$/iu,
+  /(?:^|\n)\s*(?:enter\s+)?(?:password|passphrase)\s*:\s*$/iu,
+  /(?:^|\n)\s*[❯›>]\s*(?:1\.\s*)?(?:yes|allow|approve|proceed|confirm)\b[^\n]*(?:\n\s*(?:\d+\.\s*)?(?:no|deny|cancel|abort|always)[^\n]*)*\s*$/iu,
 ]);
 
 export const WATCHDOG_TERMINATION_REASONS = [
@@ -71,6 +74,12 @@ export const GuardedProcessConfigSchema = z.strictObject({
     .min(64)
     .max(16_384)
     .default(DEFAULT_PROMPT_SCAN_WINDOW_CHARS),
+  promptDebounceMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(10_000)
+    .default(DEFAULT_PROMPT_DEBOUNCE_MS),
   logFilePath: z.string().trim().min(1).optional(),
   appendLog: z.boolean().default(false),
 });
@@ -80,6 +89,7 @@ export type GuardedProcessConfigInput = z.input<typeof GuardedProcessConfigSchem
 
 export interface GuardedProcessOptions extends GuardedProcessConfigInput {
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly initialStdin?: string;
   readonly interactivePromptPatterns?: readonly RegExp[];
   readonly extraInteractivePromptPatterns?: readonly RegExp[];
   readonly abortSignal?: AbortSignal;
@@ -248,61 +258,125 @@ export function killProcessTreeSync(pid: number | undefined): void {
   }
 }
 
+export function listWindowsDescendantPidsSync(rootPid: number): number[] {
+  if (process.platform !== 'win32' || !Number.isInteger(rootPid) || rootPid <= 0) {
+    return [];
+  }
+  const psScript = [
+    '$map = @{};',
+    'Get-CimInstance Win32_Process | ForEach-Object {',
+    '  $ppid = [int]$_.ParentProcessId;',
+    '  if (-not $map.ContainsKey($ppid)) { $map[$ppid] = @() }',
+    '  $map[$ppid] += [int]$_.ProcessId;',
+    '};',
+    `$queue = New-Object System.Collections.Queue; $queue.Enqueue(${rootPid});`,
+    '$out = @();',
+    'while ($queue.Count -gt 0) {',
+    '  $cur = $queue.Dequeue();',
+    '  if ($map.ContainsKey($cur)) {',
+    '    foreach ($c in $map[$cur]) { $out += $c; $queue.Enqueue($c); }',
+    '  }',
+    '};',
+    '$out -join ","',
+  ].join(' ');
+
+  try {
+    const res = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', psScript],
+      {
+        stdio: ['ignore', 'pipe', 'ignore'],
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 2_500,
+      },
+    );
+    if (res.status !== 0 || typeof res.stdout !== 'string') {
+      return [];
+    }
+    return res.stdout
+      .trim()
+      .split(',')
+      .map((part) => Number.parseInt(part.trim(), 10))
+      .filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== rootPid);
+  } catch {
+    // Best-effort Windows descendant scan; fall back to direct taskkill if unavailable.
+    return [];
+  }
+}
+
 export async function killProcessTree(
   pid: number | undefined,
-  options?: { readonly timeoutMs?: number },
+  options?: { readonly timeoutMs?: number; readonly extraPids?: readonly number[] },
 ): Promise<void> {
-  if (pid === undefined || !Number.isInteger(pid) || pid <= 0) {
+  const targets = new Set<number>();
+  if (pid !== undefined && Number.isInteger(pid) && pid > 0) {
+    targets.add(pid);
+  }
+  if (options?.extraPids !== undefined) {
+    for (const extra of options.extraPids) {
+      if (Number.isInteger(extra) && extra > 0) {
+        targets.add(extra);
+      }
+    }
+  }
+  if (targets.size === 0) {
     return;
   }
 
   if (process.platform !== 'win32') {
-    killProcessTreeSync(pid);
+    for (const targetPid of targets) {
+      killProcessTreeSync(targetPid);
+    }
     return;
   }
 
   const commandTimeoutMs = options?.timeoutMs ?? KILL_TREE_COMMAND_TIMEOUT_MS;
 
-  await new Promise<void>((resolve) => {
-    let settled = false;
-    const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
+  await Promise.all(
+    Array.from(targets).map(async (targetPid) => {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const killer = spawn('taskkill', ['/PID', String(targetPid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+        });
 
-    const timer = setTimeout(() => {
-      try {
-        killer.kill('SIGKILL');
-      } catch {
-        // taskkill process may have already exited before timeout cleanup.
+        const timer = setTimeout(() => {
+          try {
+            killer.kill('SIGKILL');
+          } catch {
+            // taskkill process may have already exited before timeout cleanup.
+          }
+          finish();
+        }, commandTimeoutMs);
+
+        const finish = (): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        };
+
+        killer.once('error', () => {
+          finish();
+        });
+        killer.once('close', () => {
+          finish();
+        });
+      });
+
+      if (isProcessAlive(targetPid)) {
+        try {
+          process.kill(targetPid, 'SIGKILL');
+        } catch {
+          // Process may have exited right as fallback SIGKILL was issued.
+        }
       }
-      finish();
-    }, commandTimeoutMs);
-
-    const finish = (): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve();
-    };
-
-    killer.once('error', () => {
-      finish();
-    });
-    killer.once('close', () => {
-      finish();
-    });
-  });
-
-  if (isProcessAlive(pid)) {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Process may have exited right as fallback SIGKILL was issued.
-    }
-  }
+    }),
+  );
 }
 
 interface BoundedStreamCollector {
@@ -385,15 +459,36 @@ function finalizeBoundedCollector(collector: BoundedStreamCollector): string {
   return safeBuffer.toString('utf8');
 }
 
+function normalizePromptCandidateTail(rawTail: string): string {
+  const normalizedNewlines = rawTail.replace(/\r\n/gu, '\n');
+  const lines = normalizedNewlines.split('\n').map((line) => {
+    const lastCr = line.lastIndexOf('\r');
+    return lastCr >= 0 ? line.slice(lastCr + 1) : line;
+  });
+
+  // Drop trailing blank lines so multi-line TUI menus ending in \n match cleanly at $.
+  while (lines.length > 0 && (lines[lines.length - 1] ?? '').trim().length === 0) {
+    lines.pop();
+  }
+  if (lines.length === 0) {
+    return '';
+  }
+  return lines.slice(-4).join('\n').trimEnd();
+}
+
 function matchInteractivePrompt(
-  text: string,
+  rawTail: string,
   patterns: readonly RegExp[],
 ): { readonly pattern: string; readonly matchedText: string } | undefined {
+  const candidate = normalizePromptCandidateTail(rawTail);
+  if (candidate.length === 0) {
+    return undefined;
+  }
   for (const pattern of patterns) {
     if (pattern.global || pattern.sticky) {
       pattern.lastIndex = 0;
     }
-    const match = pattern.exec(text);
+    const match = pattern.exec(candidate);
     if (match !== null) {
       return {
         pattern: pattern.source,
@@ -402,6 +497,20 @@ function matchInteractivePrompt(
     }
   }
   return undefined;
+}
+
+function extractEffectiveProgressSignature(decoded: string): string | undefined {
+  const withoutAnsi = stripAnsiCodes(decoded);
+  const cleaned = withoutAnsi
+    .replace(/[\u2800-\u28ff◐◓◑◒◴◵◶◷]/gu, '')
+    .replace(/\r/gu, '\n')
+    .replace(/\s+/gu, ' ')
+    .trim();
+
+  if (cleaned.length === 0 || /^[.|/\\\-*·•…\s]+$/u.test(cleaned)) {
+    return undefined;
+  }
+  return cleaned.slice(0, 256);
 }
 
 function buildGuardedEnv(
@@ -459,6 +568,7 @@ export async function runGuardedProcess(
     detectInteractivePrompts: options.detectInteractivePrompts,
     maxOutputBytes: options.maxOutputBytes,
     promptScanWindowChars: options.promptScanWindowChars,
+    promptDebounceMs: options.promptDebounceMs,
     logFilePath: options.logFilePath,
     appendLog: options.appendLog,
   });
@@ -511,14 +621,26 @@ export async function runGuardedProcess(
   const stderrCollector = createBoundedStreamCollector();
   const mergedEnv = buildGuardedEnv(options.env);
 
+  const hasInitialStdin = options.initialStdin !== undefined;
   const child = spawn(config.command, [...config.args], {
     cwd: config.cwd,
     env: mergedEnv,
     shell: config.shell,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [hasInitialStdin ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     windowsHide: true,
     detached: process.platform !== 'win32',
   });
+
+  if (hasInitialStdin && child.stdin !== null) {
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when child exits before consuming piped initialStdin.
+    });
+    try {
+      child.stdin.end(options.initialStdin, 'utf8');
+    } catch {
+      // Child stdin may already be closed if spawn failed synchronously.
+    }
+  }
 
   return new Promise<GuardedProcessResult>((resolve) => {
     let settled = false;
@@ -533,10 +655,29 @@ export async function runGuardedProcess(
 
     let hardTimer: NodeJS.Timeout | undefined;
     let idleTimer: NodeJS.Timeout | undefined;
+    let promptDebounceTimer: NodeJS.Timeout | undefined;
     let postKillCloseTimer: NodeJS.Timeout | undefined;
+    let orphanScanTimer: NodeJS.Timeout | undefined;
 
     let stdoutPromptTail = '';
     let stderrPromptTail = '';
+    let lastProgressSignature: string | undefined;
+    let repeatedProgressCount = 0;
+    const recentSpinnerFrames = new Set<string>();
+    const effectivePromptDebounceMs =
+      config.promptDebounceMs <= 0
+        ? 0
+        : Math.min(
+            config.promptDebounceMs,
+            Math.max(50, Math.floor(Math.min(config.idleTimeoutMs, config.timeoutMs) * 0.5)),
+          );
+
+    const clearPromptDebounceTimer = (): void => {
+      if (promptDebounceTimer !== undefined) {
+        clearTimeout(promptDebounceTimer);
+        promptDebounceTimer = undefined;
+      }
+    };
 
     const clearAllTimers = (): void => {
       if (hardTimer !== undefined) {
@@ -546,6 +687,11 @@ export async function runGuardedProcess(
       if (idleTimer !== undefined) {
         clearTimeout(idleTimer);
         idleTimer = undefined;
+      }
+      clearPromptDebounceTimer();
+      if (orphanScanTimer !== undefined) {
+        clearTimeout(orphanScanTimer);
+        orphanScanTimer = undefined;
       }
       if (postKillCloseTimer !== undefined) {
         clearTimeout(postKillCloseTimer);
@@ -605,6 +751,9 @@ export async function runGuardedProcess(
       })();
     };
 
+    const trackedWindowsDescendants = new Set<number>();
+    let childExited = false;
+
     const triggerTermination = (
       reason: Exclude<WatchdogTerminationReason, 'EXITED' | 'SPAWN_ERROR'>,
       promptMatch?: { readonly pattern: string; readonly matchedText: string },
@@ -621,14 +770,22 @@ export async function runGuardedProcess(
       }
       clearAllTimers();
 
-      killPromise = killProcessTree(child.pid).finally(() => {
+      if (process.platform === 'win32' && child.pid !== undefined && childExited) {
+        for (const descPid of listWindowsDescendantPidsSync(child.pid)) {
+          trackedWindowsDescendants.add(descPid);
+        }
+      }
+
+      killPromise = killProcessTree(child.pid, {
+        extraPids: Array.from(trackedWindowsDescendants),
+      }).finally(() => {
         if (finalizing || settled) {
           return;
         }
         postKillCloseTimer = setTimeout(() => {
           postKillCloseTimer = undefined;
-          child.stdout.destroy();
-          child.stderr.destroy();
+          child.stdout?.destroy();
+          child.stderr?.destroy();
           finalize(child.exitCode, child.signalCode);
         }, POST_KILL_CLOSE_FALLBACK_MS);
       });
@@ -661,13 +818,28 @@ export async function runGuardedProcess(
 
     resetIdleTimer();
 
+    const schedulePromptCheck = (
+      match: { readonly pattern: string; readonly matchedText: string },
+    ): void => {
+      clearPromptDebounceTimer();
+      if (terminating || finalizing || settled) {
+        return;
+      }
+      if (effectivePromptDebounceMs <= 0) {
+        triggerTermination('INTERACTIVE_PROMPT', match);
+        return;
+      }
+      promptDebounceTimer = setTimeout(() => {
+        promptDebounceTimer = undefined;
+        if (!terminating && !finalizing && !settled) {
+          triggerTermination('INTERACTIVE_PROMPT', match);
+        }
+      }, effectivePromptDebounceMs);
+    };
+
     const handleStreamData = (streamKind: 'stdout' | 'stderr', chunk: Buffer): void => {
       if (chunk.byteLength === 0) {
         return;
-      }
-
-      if (!terminating && !finalizing && !settled) {
-        resetIdleTimer();
       }
 
       if (streamKind === 'stdout') {
@@ -681,6 +853,35 @@ export async function runGuardedProcess(
       }
 
       const decoded = chunk.toString('utf8');
+      if (!terminating && !finalizing && !settled) {
+        const progressSig = extractEffectiveProgressSignature(decoded);
+        if (progressSig !== undefined) {
+          const isSpinnerLike =
+            /[\u2800-\u28ff◐◓◑◒◴◵◶◷]/u.test(decoded) ||
+            (decoded.includes('\r') && !decoded.includes('\n'));
+          if (isSpinnerLike) {
+            if (!recentSpinnerFrames.has(progressSig)) {
+              if (recentSpinnerFrames.size >= MAX_RECENT_PROGRESS_FRAMES) {
+                recentSpinnerFrames.clear();
+              }
+              recentSpinnerFrames.add(progressSig);
+              resetIdleTimer();
+            }
+          } else if (progressSig === lastProgressSignature) {
+            repeatedProgressCount += 1;
+            // Allow at most 2 consecutive identical lines (e.g. duplicate "ok" test outputs);
+            // suppress idle-timer resets on 3+ repeated lines (e.g. infinite "Retrying..." loops).
+            if (repeatedProgressCount <= 2) {
+              resetIdleTimer();
+            }
+          } else {
+            lastProgressSignature = progressSig;
+            repeatedProgressCount = 1;
+            resetIdleTimer();
+          }
+        }
+      }
+
       if (streamKind === 'stdout' && options.onStdout !== undefined) {
         options.onStdout(decoded);
       } else if (streamKind === 'stderr' && options.onStderr !== undefined) {
@@ -688,29 +889,48 @@ export async function runGuardedProcess(
       }
 
       if (config.detectInteractivePrompts && !terminating && !finalizing && !settled) {
+        // Any new output cancels a previously armed prompt debounce timer until re-verified on the new tail.
+        clearPromptDebounceTimer();
         const cleaned = stripAnsiCodes(decoded);
         if (streamKind === 'stdout') {
           stdoutPromptTail = `${stdoutPromptTail}${cleaned}`.slice(-config.promptScanWindowChars);
           const match = matchInteractivePrompt(stdoutPromptTail, promptPatterns);
           if (match !== undefined) {
-            triggerTermination('INTERACTIVE_PROMPT', match);
+            schedulePromptCheck(match);
           }
         } else {
           stderrPromptTail = `${stderrPromptTail}${cleaned}`.slice(-config.promptScanWindowChars);
           const match = matchInteractivePrompt(stderrPromptTail, promptPatterns);
           if (match !== undefined) {
-            triggerTermination('INTERACTIVE_PROMPT', match);
+            schedulePromptCheck(match);
           }
         }
       }
     };
 
-    child.stdout.on('data', (chunk: Buffer) => {
+    child.stdout?.on('data', (chunk: Buffer) => {
       handleStreamData('stdout', chunk);
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       handleStreamData('stderr', chunk);
+    });
+
+    child.once('exit', () => {
+      childExited = true;
+      // On Windows, ONLY scan for orphaned descendants if the direct child exited
+      // while stdout/stderr pipes remain open past 100ms (zero overhead on normal exits!).
+      if (process.platform === 'win32' && child.pid !== undefined && !finalizing && !settled) {
+        const exitedPid = child.pid;
+        orphanScanTimer = setTimeout(() => {
+          orphanScanTimer = undefined;
+          if (!finalizing && !settled) {
+            for (const descPid of listWindowsDescendantPidsSync(exitedPid)) {
+              trackedWindowsDescendants.add(descPid);
+            }
+          }
+        }, 100);
+      }
     });
 
     child.once('error', (error: Error) => {

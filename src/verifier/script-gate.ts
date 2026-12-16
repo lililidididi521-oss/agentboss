@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import { formatRejectionSummary, truncateTextSafely } from '../blackboard/slicer.js';
@@ -19,8 +19,15 @@ export const DEFAULT_SCRIPT_COMMAND_TIMEOUT_SEC = 60;
 export const DEFAULT_SCRIPT_COMMAND_IDLE_TIMEOUT_SEC = 30;
 export const DEFAULT_URL_CHECK_TIMEOUT_SEC = 10;
 export const DEFAULT_URL_CHECK_CONCURRENCY = 6;
+export const DEFAULT_URL_BODY_SNIPPET_BYTES = 32_768;
 export const MAX_CHECK_DETAIL_CHARS = 320;
 export const MAX_SCRIPT_GATE_SUMMARY_CHARS = 600;
+
+const CODE_PLACEHOLDER_BASELINE_REGEX =
+  /\b(?:TODO|FIXME|HACK)\b|\bnot\s+implemented\b|throw\s+new\s+Error\s*\(\s*['"`](?:todo|not\s+implemented|placeholder)/iu;
+const EMPTY_CATCH_BASELINE_REGEX = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/u;
+const FORMAT_SELECTOR_REGEX = /^@format:(code|markdown|json|csv|text|any)$/u;
+const EXPECTED_OUTPUT_INDEX_TEMPLATE_REGEX = /^\{\{\s*expectedOutputs\[(\d+)\]\.path\s*\}\}$/u;
 
 export const SCRIPT_CHECK_SOURCES = ['expected_output', 'skill_pack', 'task_node'] as const;
 export const ScriptCheckSourceSchema = z.enum(SCRIPT_CHECK_SOURCES);
@@ -128,6 +135,7 @@ export interface UrlCheckResult {
   readonly alive: boolean;
   readonly method: 'HEAD' | 'GET';
   readonly statusCode?: number;
+  readonly bodySnippet?: string;
   readonly error?: string;
 }
 
@@ -135,6 +143,8 @@ export interface CheckUrlAliveOptions {
   readonly timeoutMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly abortSignal?: AbortSignal;
+  readonly captureBodySnippet?: boolean;
+  readonly maxBodyBytes?: number;
 }
 
 const HTTP_URL_REGEX = /https?:\/\/[^\s<>"'`]+/giu;
@@ -320,6 +330,359 @@ export function parseCsvStrict(rawText: string): StrictCsvParseResult {
   };
 }
 
+export interface StreamingCsvValidationOptions {
+  readonly requiredColumns?: readonly string[];
+  readonly minRows?: number;
+  readonly allowEmptyCells?: boolean;
+  readonly requireAtLeastOneNonEmptyDataCell?: boolean;
+}
+
+export type StreamingCsvValidationResult =
+  | {
+      readonly ok: true;
+      readonly headers: readonly string[];
+      readonly rowCount: number;
+      readonly hasNonEmptyDataCell: boolean;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+      readonly errorCode:
+        | 'INVALID_CSV'
+        | 'CSV_MISSING_COLUMNS'
+        | 'CSV_TOO_FEW_ROWS'
+        | 'CSV_EMPTY_CELL'
+        | 'CSV_NO_DATA_ROWS';
+    };
+
+/**
+ * Streaming RFC-4180 CSV validator backed by fs.createReadStream.
+ * Processes arbitrary multi-dozen-MB CSV files in O(1) memory without loading
+ * all rows into V8 heap or blocking the event loop.
+ */
+export async function parseCsvFileStreaming(
+  absolutePath: string,
+  options?: StreamingCsvValidationOptions,
+): Promise<StreamingCsvValidationResult> {
+  const requiredColumns = options?.requiredColumns;
+  const minRows = options?.minRows;
+  const allowEmptyCells = options?.allowEmptyCells ?? true;
+  const requireAtLeastOneNonEmptyDataCell = options?.requireAtLeastOneNonEmptyDataCell ?? false;
+
+  let headers: string[] | undefined;
+  let dataRowCount = 0;
+  let totalPhysicalRows = 0;
+  let pendingBlankRows = 0;
+  let hasNonEmptyDataCell = false;
+
+  let currentRow: string[] = [];
+  let currentField = '';
+  let inQuotes = false;
+  let fieldStarted = false;
+  let afterClosingQuote = false;
+  let pendingQuoteInQuotedField = false;
+  let pendingCr = false;
+  let isFirstChunk = true;
+
+  let failure:
+    | {
+        readonly error: string;
+        readonly errorCode:
+          | 'INVALID_CSV'
+          | 'CSV_MISSING_COLUMNS'
+          | 'CSV_TOO_FEW_ROWS'
+          | 'CSV_EMPTY_CELL'
+          | 'CSV_NO_DATA_ROWS';
+      }
+    | undefined;
+
+  const isBlankSingleCellRow = (row: readonly string[]): boolean =>
+    row.length === 1 && (row[0] ?? '').trim().length === 0;
+
+  const processDataRow = (row: readonly string[]): void => {
+    if (headers === undefined) {
+      return;
+    }
+    const rowNumber = dataRowCount + 2;
+    if (row.length !== headers.length) {
+      failure = {
+        error: `CSV row ${rowNumber} has ${row.length} column(s), expected ${headers.length}`,
+        errorCode: 'INVALID_CSV',
+      };
+      return;
+    }
+    dataRowCount += 1;
+    for (let colIdx = 0; colIdx < row.length; colIdx += 1) {
+      const cell = row[colIdx] ?? '';
+      if (cell.trim().length > 0) {
+        hasNonEmptyDataCell = true;
+      } else if (!allowEmptyCells) {
+        const colName = headers[colIdx] ?? `col#${colIdx + 1}`;
+        failure = {
+          error: `CSV has empty cell at row ${rowNumber}, column "${colName}"`,
+          errorCode: 'CSV_EMPTY_CELL',
+        };
+        return;
+      }
+    }
+  };
+
+  const commitCompletedRow = (row: string[]): void => {
+    totalPhysicalRows += 1;
+    if (headers === undefined) {
+      if (row.length === 0 || isBlankSingleCellRow(row)) {
+        failure = {
+          error: 'CSV file is missing a header row',
+          errorCode: 'INVALID_CSV',
+        };
+        return;
+      }
+      const trimmedHeaders = row.map((cell) => cell.trim());
+      if (trimmedHeaders.some((header) => header.length === 0)) {
+        failure = {
+          error: 'CSV header row contains an empty column name',
+          errorCode: 'INVALID_CSV',
+        };
+        return;
+      }
+      headers = trimmedHeaders;
+
+      if (requiredColumns !== undefined && requiredColumns.length > 0) {
+        const headerSet = new Set(headers);
+        const missingCols = requiredColumns.filter((col) => !headerSet.has(col));
+        if (missingCols.length > 0) {
+          failure = {
+            error: `CSV missing required column(s): ${missingCols.join(', ')}`,
+            errorCode: 'CSV_MISSING_COLUMNS',
+          };
+        }
+      }
+      return;
+    }
+
+    // Buffer blank lines until we know whether another non-blank row follows (trailing blank lines at EOF are ignored).
+    if (isBlankSingleCellRow(row)) {
+      pendingBlankRows += 1;
+      return;
+    }
+
+    // Any buffered blank rows before a real data row are interior blank rows -> validate them strictly.
+    while (pendingBlankRows > 0 && failure === undefined) {
+      pendingBlankRows -= 1;
+      processDataRow(['']);
+    }
+    if (failure === undefined) {
+      processDataRow(row);
+    }
+  };
+
+  const finalizeRow = (): void => {
+    currentRow.push(currentField);
+    const completed = currentRow;
+    currentRow = [];
+    currentField = '';
+    fieldStarted = false;
+    afterClosingQuote = false;
+    commitCompletedRow(completed);
+  };
+
+  const processChar = (ch: string): void => {
+    if (failure !== undefined) {
+      return;
+    }
+
+    if (pendingCr) {
+      pendingCr = false;
+      if (ch === '\n') {
+        return;
+      }
+    }
+
+    if (pendingQuoteInQuotedField) {
+      pendingQuoteInQuotedField = false;
+      if (ch === '"') {
+        currentField += '"';
+        return;
+      }
+      // Previous quote closed the quoted field; fall through to handle `ch` in afterClosingQuote state.
+      inQuotes = false;
+      afterClosingQuote = true;
+    }
+
+    if (inQuotes) {
+      if (ch === '"') {
+        pendingQuoteInQuotedField = true;
+      } else {
+        currentField += ch;
+      }
+      return;
+    }
+
+    if (afterClosingQuote) {
+      if (ch === ',') {
+        currentRow.push(currentField);
+        currentField = '';
+        fieldStarted = false;
+        afterClosingQuote = false;
+        return;
+      }
+      if (ch === '\r') {
+        pendingCr = true;
+        finalizeRow();
+        return;
+      }
+      if (ch === '\n') {
+        finalizeRow();
+        return;
+      }
+      if (ch === ' ' || ch === '\t') {
+        return;
+      }
+      failure = {
+        error: `Unexpected character "${ch}" after closing quote in CSV row ${totalPhysicalRows + 1}`,
+        errorCode: 'INVALID_CSV',
+      };
+      return;
+    }
+
+    if (!fieldStarted && ch === '"') {
+      inQuotes = true;
+      fieldStarted = true;
+      return;
+    }
+
+    if (ch === ',') {
+      currentRow.push(currentField);
+      currentField = '';
+      fieldStarted = false;
+      return;
+    }
+
+    if (ch === '\r') {
+      pendingCr = true;
+      finalizeRow();
+      return;
+    }
+
+    if (ch === '\n') {
+      finalizeRow();
+      return;
+    }
+
+    if (ch === '"') {
+      failure = {
+        error: `Unexpected quote inside unquoted CSV field in row ${totalPhysicalRows + 1}`,
+        errorCode: 'INVALID_CSV',
+      };
+      return;
+    }
+
+    currentField += ch;
+    fieldStarted = true;
+  };
+
+  const stream = createReadStream(absolutePath, {
+    encoding: 'utf8',
+    highWaterMark: 64 * 1024,
+  });
+
+  try {
+    for await (const rawChunk of stream) {
+      let chunk = typeof rawChunk === 'string' ? rawChunk : String(rawChunk);
+      if (isFirstChunk) {
+        isFirstChunk = false;
+        if (chunk.startsWith('\uFEFF')) {
+          chunk = chunk.slice(1);
+        }
+      }
+      for (let i = 0; i < chunk.length; i += 1) {
+        const ch = chunk[i];
+        if (ch !== undefined) {
+          processChar(ch);
+          if (failure !== undefined) {
+            break;
+          }
+        }
+      }
+      if (failure !== undefined) {
+        break;
+      }
+    }
+  } finally {
+    stream.destroy();
+  }
+
+  if (failure !== undefined) {
+    return {
+      ok: false,
+      error: failure.error,
+      errorCode: failure.errorCode,
+    };
+  }
+
+  if (pendingQuoteInQuotedField) {
+    pendingQuoteInQuotedField = false;
+    inQuotes = false;
+    afterClosingQuote = true;
+  }
+
+  if (inQuotes) {
+    return {
+      ok: false,
+      error: `Unterminated quoted field in CSV row ${totalPhysicalRows + 1}`,
+      errorCode: 'INVALID_CSV',
+    };
+  }
+
+  const getFailure = () => failure;
+
+  if (fieldStarted || currentRow.length > 0) {
+    finalizeRow();
+    const finalFailure = getFailure();
+    if (finalFailure !== undefined) {
+      return {
+        ok: false,
+        error: finalFailure.error,
+        errorCode: finalFailure.errorCode,
+      };
+    }
+  }
+
+  if (headers === undefined || headers.length === 0) {
+    return {
+      ok: false,
+      error: 'CSV file is missing a header row',
+      errorCode: 'INVALID_CSV',
+    };
+  }
+
+  if (minRows !== undefined && dataRowCount < minRows) {
+    return {
+      ok: false,
+      error:
+        minRows === 1 && dataRowCount === 0
+          ? 'CSV contains only headers with 0 data rows'
+          : `CSV has ${dataRowCount} data row(s), minimum required is ${minRows}`,
+      errorCode: minRows === 1 && dataRowCount === 0 ? 'CSV_NO_DATA_ROWS' : 'CSV_TOO_FEW_ROWS',
+    };
+  }
+
+  if (requireAtLeastOneNonEmptyDataCell && dataRowCount > 0 && !hasNonEmptyDataCell) {
+    return {
+      ok: false,
+      error: 'CSV contains only empty data cells',
+      errorCode: 'CSV_EMPTY_CELL',
+    };
+  }
+
+  return {
+    ok: true,
+    headers,
+    rowCount: dataRowCount,
+    hasNonEmptyDataCell,
+  };
+}
+
 function cleanExtractedUrl(rawCandidate: string): string | undefined {
   let candidate = rawCandidate.trim();
   while (candidate.length > 0) {
@@ -384,13 +747,60 @@ async function cancelResponseBodySafely(response: Response): Promise<void> {
   }
 }
 
+async function readBoundedResponseSnippet(
+  response: Response,
+  maxBytes: number,
+): Promise<string> {
+  if (response.body === null) {
+    try {
+      const text = await response.text();
+      return text.slice(0, maxBytes);
+    } catch {
+      return '';
+    }
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (totalBytes < maxBytes) {
+      const step = await reader.read();
+      if (step.done || step.value === undefined) {
+        break;
+      }
+      const remaining = maxBytes - totalBytes;
+      if (step.value.byteLength <= remaining) {
+        chunks.push(step.value);
+        totalBytes += step.value.byteLength;
+      } else {
+        chunks.push(step.value.subarray(0, remaining));
+        totalBytes += remaining;
+        break;
+      }
+    }
+  } catch {
+    // Return partial body snippet captured before any stream read interruption.
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Ignore reader cancellation errors on already-closed streams.
+    }
+    reader.releaseLock();
+  }
+
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength))).toString('utf8');
+}
+
 async function fetchSingleMethod(
   url: string,
   method: 'HEAD' | 'GET',
   timeoutMs: number,
   fetchImpl: typeof fetch,
   parentSignal?: AbortSignal,
-): Promise<{ readonly statusCode: number } | { readonly error: string }> {
+  captureBody?: { readonly enabled: boolean; readonly maxBytes: number },
+): Promise<{ readonly statusCode: number; readonly bodySnippet?: string } | { readonly error: string }> {
   const controller = new AbortController();
   let timedOut = false;
 
@@ -417,6 +827,10 @@ async function fetchSingleMethod(
       signal: controller.signal,
     });
     const statusCode = response.status;
+    if (captureBody?.enabled === true && method === 'GET' && statusCode >= 200 && statusCode < 400) {
+      const bodySnippet = await readBoundedResponseSnippet(response, captureBody.maxBytes);
+      return { statusCode, bodySnippet };
+    }
     await cancelResponseBodySafely(response);
     return { statusCode };
   } catch (error: unknown) {
@@ -439,6 +853,36 @@ export async function checkUrlAlive(
 ): Promise<UrlCheckResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_URL_CHECK_TIMEOUT_SEC * 1_000;
   const fetchImpl = options.fetchImpl ?? fetch;
+  const captureBody = options.captureBodySnippet === true;
+  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_URL_BODY_SNIPPET_BYTES;
+
+  if (captureBody) {
+    const getOutcome = await fetchSingleMethod(
+      url,
+      'GET',
+      timeoutMs,
+      fetchImpl,
+      options.abortSignal,
+      { enabled: true, maxBytes: maxBodyBytes },
+    );
+    if ('statusCode' in getOutcome) {
+      const alive = getOutcome.statusCode >= 200 && getOutcome.statusCode < 400;
+      return {
+        url,
+        alive,
+        method: 'GET',
+        statusCode: getOutcome.statusCode,
+        ...(getOutcome.bodySnippet !== undefined ? { bodySnippet: getOutcome.bodySnippet } : {}),
+        ...(!alive ? { error: `HTTP ${getOutcome.statusCode}` } : {}),
+      };
+    }
+    return {
+      url,
+      alive: false,
+      method: 'GET',
+      error: getOutcome.error,
+    };
+  }
 
   const headOutcome = await fetchSingleMethod(
     url,
@@ -612,26 +1056,68 @@ function createExpectedOutputCheck(
         };
       }
 
-      if (output.format === 'json') {
-        const content = readFileSync(resolved.absolutePath, 'utf8');
-        try {
-          JSON.parse(content);
-        } catch (error: unknown) {
+      if (output.format === 'csv') {
+        const streamedCsv = await parseCsvFileStreaming(resolved.absolutePath, {
+          minRows: 1,
+          requireAtLeastOneNonEmptyDataCell: true,
+        });
+        if (!streamedCsv.ok) {
           return {
             passed: false,
-            detail: `Expected JSON output "${resolved.relativePath}" failed JSON.parse: ${error instanceof Error ? error.message : String(error)}`,
-            errorCode: 'INVALID_JSON',
+            detail: `Expected CSV output "${resolved.relativePath}" failed validation: ${streamedCsv.error}`,
+            errorCode: streamedCsv.errorCode,
           };
         }
-      } else if (output.format === 'csv') {
+      } else if (output.format !== 'any') {
         const content = readFileSync(resolved.absolutePath, 'utf8');
-        const parsed = parseCsvStrict(content);
-        if (!parsed.ok) {
+        if (content.trim().length === 0) {
           return {
             passed: false,
-            detail: `Expected CSV output "${resolved.relativePath}" is invalid: ${parsed.error}`,
-            errorCode: 'INVALID_CSV',
+            detail: `Expected ${output.format} output "${resolved.relativePath}" contains only whitespace`,
+            errorCode: 'EMPTY_FILE',
           };
+        }
+
+        if (output.format === 'json') {
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(content);
+          } catch (error: unknown) {
+            return {
+              passed: false,
+              detail: `Expected JSON output "${resolved.relativePath}" failed JSON.parse: ${error instanceof Error ? error.message : String(error)}`,
+              errorCode: 'INVALID_JSON',
+            };
+          }
+          if (
+            parsedJson === null ||
+            (Array.isArray(parsedJson) && parsedJson.length === 0) ||
+            (typeof parsedJson === 'object' &&
+              !Array.isArray(parsedJson) &&
+              Object.keys(parsedJson as Record<string, unknown>).length === 0)
+          ) {
+            return {
+              passed: false,
+              detail: `Expected JSON output "${resolved.relativePath}" is empty (${JSON.stringify(parsedJson)})`,
+              errorCode: 'EMPTY_JSON',
+            };
+          }
+        } else if (output.format === 'code') {
+          const placeholderMatch = CODE_PLACEHOLDER_BASELINE_REGEX.exec(content);
+          if (placeholderMatch !== null) {
+            return {
+              passed: false,
+              detail: `Code output "${resolved.relativePath}" contains forbidden placeholder marker "${placeholderMatch[0]}"`,
+              errorCode: 'CODE_PLACEHOLDER_DETECTED',
+            };
+          }
+          if (EMPTY_CATCH_BASELINE_REGEX.test(content)) {
+            return {
+              passed: false,
+              detail: `Code output "${resolved.relativePath}" contains a silent empty catch {} block`,
+              errorCode: 'EMPTY_CATCH_BLOCK',
+            };
+          }
         }
       }
 
@@ -643,11 +1129,51 @@ function createExpectedOutputCheck(
   };
 }
 
+export function resolveRuleTargetPaths(
+  selector: string,
+  expectedOutputs: readonly ExpectedOutput[],
+): { readonly paths: readonly string[]; readonly isDynamic: boolean } {
+  const trimmed = selector.trim();
+  if (trimmed === '@expectedOutputs') {
+    return {
+      paths: expectedOutputs.map((item) => item.path),
+      isDynamic: true,
+    };
+  }
+
+  const formatMatch = FORMAT_SELECTOR_REGEX.exec(trimmed);
+  if (formatMatch !== null && formatMatch[1] !== undefined) {
+    const targetFormat = formatMatch[1];
+    return {
+      paths: expectedOutputs
+        .filter((item) => item.format === targetFormat)
+        .map((item) => item.path),
+      isDynamic: true,
+    };
+  }
+
+  const templateMatch = EXPECTED_OUTPUT_INDEX_TEMPLATE_REGEX.exec(trimmed);
+  if (templateMatch !== null && templateMatch[1] !== undefined) {
+    const idx = Number.parseInt(templateMatch[1], 10);
+    const matched = expectedOutputs[idx];
+    return {
+      paths: matched !== undefined ? [matched.path] : [],
+      isDynamic: true,
+    };
+  }
+
+  return {
+    paths: [trimmed],
+    isDynamic: false,
+  };
+}
+
 function createRuleCheck(
   resolvedWorkingDir: string,
   rule: ScriptCheckRule,
+  resolvedTargetPath: string | undefined,
   source: 'skill_pack' | 'task_node',
-  index: number,
+  idSuffix: string,
   config: ScriptGateVerifierConfig,
   runtime: {
     readonly fetchImpl: typeof fetch;
@@ -657,8 +1183,8 @@ function createRuleCheck(
     readonly maxUrlConcurrency: number;
   },
 ): PlannedCheck {
-  const id = `${source}-${rule.type}-${index + 1}`;
-  const target = rule.type === 'command' ? rule.command : rule.path;
+  const id = `${source}-${rule.type}-${idSuffix}`;
+  const target = rule.type === 'command' ? rule.command : (resolvedTargetPath ?? rule.target ?? rule.path ?? '');
 
   return {
     id,
@@ -668,7 +1194,7 @@ function createRuleCheck(
     run: async () => {
       switch (rule.type) {
         case 'file_exists': {
-          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, rule.path);
+          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, target);
           if (!resolved.ok) {
             return { passed: false, detail: resolved.error, errorCode: 'INVALID_PATH' };
           }
@@ -683,7 +1209,7 @@ function createRuleCheck(
         }
 
         case 'min_bytes': {
-          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, rule.path);
+          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, target);
           if (!resolved.ok) {
             return { passed: false, detail: resolved.error, errorCode: 'INVALID_PATH' };
           }
@@ -709,7 +1235,7 @@ function createRuleCheck(
         }
 
         case 'json_valid': {
-          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, rule.path);
+          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, target);
           if (!resolved.ok) {
             return { passed: false, detail: resolved.error, errorCode: 'INVALID_PATH' };
           }
@@ -759,7 +1285,7 @@ function createRuleCheck(
         }
 
         case 'csv_schema': {
-          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, rule.path);
+          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, target);
           if (!resolved.ok) {
             return { passed: false, detail: resolved.error, errorCode: 'INVALID_PATH' };
           }
@@ -770,63 +1296,27 @@ function createRuleCheck(
               errorCode: 'FILE_MISSING',
             };
           }
-          const csv = parseCsvStrict(readFileSync(resolved.absolutePath, 'utf8'));
+          const csv = await parseCsvFileStreaming(resolved.absolutePath, {
+            ...(rule.requiredColumns !== undefined ? { requiredColumns: rule.requiredColumns } : {}),
+            ...(rule.minRows !== undefined ? { minRows: rule.minRows } : {}),
+            ...(rule.allowEmptyCells !== undefined ? { allowEmptyCells: rule.allowEmptyCells } : {}),
+          });
           if (!csv.ok) {
             return {
               passed: false,
               detail: `CSV schema validation failed for "${resolved.relativePath}": ${csv.error}`,
-              errorCode: 'INVALID_CSV',
+              errorCode: csv.errorCode,
             };
-          }
-
-          if (rule.requiredColumns !== undefined && rule.requiredColumns.length > 0) {
-            const headerSet = new Set(csv.headers);
-            const missingCols = rule.requiredColumns.filter((col) => !headerSet.has(col));
-            if (missingCols.length > 0) {
-              return {
-                passed: false,
-                detail: `CSV "${resolved.relativePath}" missing required column(s): ${missingCols.join(', ')}`,
-                errorCode: 'CSV_MISSING_COLUMNS',
-              };
-            }
-          }
-
-          if (rule.minRows !== undefined && csv.rows.length < rule.minRows) {
-            return {
-              passed: false,
-              detail: `CSV "${resolved.relativePath}" has ${csv.rows.length} data row(s), minimum required is ${rule.minRows}`,
-              errorCode: 'CSV_TOO_FEW_ROWS',
-            };
-          }
-
-          if (rule.allowEmptyCells === false) {
-            for (let rowIdx = 0; rowIdx < csv.rows.length; rowIdx += 1) {
-              const row = csv.rows[rowIdx];
-              if (row === undefined) {
-                continue;
-              }
-              for (let colIdx = 0; colIdx < row.length; colIdx += 1) {
-                const cell = row[colIdx];
-                if (cell === undefined || cell.trim().length === 0) {
-                  const colName = csv.headers[colIdx] ?? `col#${colIdx + 1}`;
-                  return {
-                    passed: false,
-                    detail: `CSV "${resolved.relativePath}" has empty cell at row ${rowIdx + 2}, column "${colName}"`,
-                    errorCode: 'CSV_EMPTY_CELL',
-                  };
-                }
-              }
-            }
           }
 
           return {
             passed: true,
-            detail: `CSV "${resolved.relativePath}" valid (${csv.headers.length} cols, ${csv.rows.length} rows)`,
+            detail: `CSV "${resolved.relativePath}" valid (${csv.headers.length} cols, ${csv.rowCount} rows)`,
           };
         }
 
         case 'regex_match': {
-          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, rule.path);
+          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, target);
           if (!resolved.ok) {
             return { passed: false, detail: resolved.error, errorCode: 'INVALID_PATH' };
           }
@@ -912,6 +1402,7 @@ function createRuleCheck(
             timeoutMs,
             idleTimeoutMs,
             detectInteractivePrompts: true,
+            promptDebounceMs: 1_500,
             ...(runtime.abortSignal !== undefined ? { abortSignal: runtime.abortSignal } : {}),
           });
 
@@ -942,7 +1433,7 @@ function createRuleCheck(
         }
 
         case 'urls_alive': {
-          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, rule.path);
+          const resolved = resolveFileInWorkingDir(resolvedWorkingDir, target);
           if (!resolved.ok) {
             return { passed: false, detail: resolved.error, errorCode: 'INVALID_PATH' };
           }
@@ -973,6 +1464,8 @@ function createRuleCheck(
             };
           }
 
+          const requiredKeywords = rule.requiredKeywords ?? [];
+          const captureBodySnippet = requiredKeywords.length > 0;
           const timeoutMs = (rule.timeoutSec ?? config.defaultUrlTimeoutSec) * 1_000;
           const urlResults = await runWithConcurrency(
             urls,
@@ -981,6 +1474,8 @@ function createRuleCheck(
               checkUrlAlive(url, {
                 timeoutMs,
                 fetchImpl: runtime.fetchImpl,
+                captureBodySnippet,
+                ...(rule.maxBodyBytes !== undefined ? { maxBodyBytes: rule.maxBodyBytes } : {}),
                 ...(runtime.abortSignal !== undefined ? { abortSignal: runtime.abortSignal } : {}),
               }),
           );
@@ -1001,9 +1496,29 @@ function createRuleCheck(
             };
           }
 
+          if (requiredKeywords.length > 0) {
+            const combinedBodyLower = urlResults
+              .map((item) => item.bodySnippet ?? '')
+              .join('\n')
+              .toLowerCase();
+            const missingKeywords = requiredKeywords.filter(
+              (kw) => !combinedBodyLower.includes(kw.toLowerCase()),
+            );
+            if (missingKeywords.length > 0) {
+              return {
+                passed: false,
+                detail: `Cited URL(s) in "${resolved.relativePath}" did not contain required keyword(s): ${missingKeywords.join(', ')}`,
+                errorCode: 'URL_KEYWORD_MISSING',
+              };
+            }
+          }
+
           return {
             passed: true,
-            detail: `All ${urls.length} URL(s) in "${resolved.relativePath}" are alive`,
+            detail:
+              requiredKeywords.length > 0
+                ? `All ${urls.length} URL(s) in "${resolved.relativePath}" are alive and matched ${requiredKeywords.length} required keyword(s)`
+                : `All ${urls.length} URL(s) in "${resolved.relativePath}" are alive`,
           };
         }
       }
@@ -1018,11 +1533,30 @@ function buildGate1Summary(report: {
   readonly totalChecks: number;
   readonly passedChecks: number;
   readonly failedChecks: number;
+  readonly skippedChecks: number;
+  readonly checks: readonly ScriptCheckOutcome[];
+  readonly skippedDynamicTargets: readonly string[];
   readonly defects: readonly string[];
 }): string {
+  const countsByType = new Map<string, number>();
+  for (const check of report.checks) {
+    countsByType.set(check.type, (countsByType.get(check.type) ?? 0) + 1);
+  }
+  const breakdown = Array.from(countsByType.entries())
+    .map(([type, count]) => `${type}:${count}`)
+    .join(', ');
+  const hasCommandCheck = (countsByType.get('command') ?? 0) > 0;
+  const skippedNote =
+    report.skippedDynamicTargets.length > 0
+      ? `; skipped unmatched dynamic rules: ${report.skippedDynamicTargets.slice(0, 3).join(', ')}`
+      : '';
+
   if (report.passed) {
+    const scopeCaution = !hasCommandCheck
+      ? ' [Scope note: no automated command/test suite executed; audit content thoroughly]'
+      : '';
     return truncateTextSafely(
-      `Gate 1 PASSED (${report.passedChecks}/${report.totalChecks} deterministic 0-token checks passed).`,
+      `Gate 1 PASSED (${report.passedChecks}/${report.totalChecks} deterministic checks: ${breakdown || 'none'}${skippedNote}).${scopeCaution}`,
       MAX_SCRIPT_GATE_SUMMARY_CHARS,
     );
   }
@@ -1087,23 +1621,44 @@ export class ScriptGateVerifier {
       maxUrlConcurrency,
     };
 
-    for (let i = 0; i < skillPackRules.length; i += 1) {
-      const rule = skillPackRules[i];
-      if (rule !== undefined) {
-        plannedChecks.push(
-          createRuleCheck(resolvedWorkingDir, rule, 'skill_pack', i, this.config, runtime),
-        );
+    const skippedDynamicTargets: string[] = [];
+    const appendRuleChecks = (
+      rules: readonly ScriptCheckRule[],
+      source: 'skill_pack' | 'task_node',
+    ): void => {
+      for (let i = 0; i < rules.length; i += 1) {
+        const rule = rules[i];
+        if (rule === undefined) {
+          continue;
+        }
+        if (rule.type === 'command') {
+          plannedChecks.push(
+            createRuleCheck(resolvedWorkingDir, rule, undefined, source, String(i + 1), this.config, runtime),
+          );
+          continue;
+        }
+        const selector = rule.target ?? rule.path ?? '';
+        const resolvedTargets = resolveRuleTargetPaths(selector, expectedOutputs);
+        if (resolvedTargets.paths.length === 0 && resolvedTargets.isDynamic) {
+          skippedDynamicTargets.push(`${rule.type}(${selector})`);
+          continue;
+        }
+        for (let tIdx = 0; tIdx < resolvedTargets.paths.length; tIdx += 1) {
+          const targetPath = resolvedTargets.paths[tIdx];
+          if (targetPath === undefined) {
+            continue;
+          }
+          const suffix =
+            resolvedTargets.paths.length === 1 ? String(i + 1) : `${i + 1}.${tIdx + 1}`;
+          plannedChecks.push(
+            createRuleCheck(resolvedWorkingDir, rule, targetPath, source, suffix, this.config, runtime),
+          );
+        }
       }
-    }
+    };
 
-    for (let i = 0; i < nodeRules.length; i += 1) {
-      const rule = nodeRules[i];
-      if (rule !== undefined) {
-        plannedChecks.push(
-          createRuleCheck(resolvedWorkingDir, rule, 'task_node', i, this.config, runtime),
-        );
-      }
-    }
+    appendRuleChecks(skillPackRules, 'skill_pack');
+    appendRuleChecks(nodeRules, 'task_node');
 
     const outcomes: ScriptCheckOutcome[] = [];
     const defects: string[] = [];
@@ -1175,6 +1730,9 @@ export class ScriptGateVerifier {
       totalChecks,
       passedChecks,
       failedChecks,
+      skippedChecks,
+      checks: outcomes,
+      skippedDynamicTargets,
       defects,
     });
 

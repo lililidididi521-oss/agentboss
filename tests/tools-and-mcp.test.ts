@@ -18,8 +18,10 @@ import {
   MCP_PROTOCOL_VERSION,
   McpClientError,
   McpClientManager,
+  McpConnectionPool,
   McpStdioClient,
   WorkerToolbox,
+  buildMcpProcessEnv,
   computeBufferSha256,
   formatMcpToolName,
   getBuiltInToolDefinitions,
@@ -1246,6 +1248,240 @@ describe('Milestone 10: Lightweight JSON-RPC 2.0 MCP Stdio client & zero-leak li
       }
     } finally {
       await manager.closeAll();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Audit Hardening #4: enforces maxReadBufferBytes cap on MCP stdout and kills runaway server without OOM', async () => {
+    const tempDir = createTempDir('mcp-buffer-cap');
+    const runawayScript = path.join(tempDir, 'runaway-mcp.mjs');
+    writeFileSync(
+      runawayScript,
+      [
+        'process.stdin.resume();',
+        '// Emit 12KB of newline-free garbage to trigger buffer cap.',
+        'const chunk = "X".repeat(2048);',
+        'setInterval(() => { process.stdout.write(chunk); }, 10);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const client = new McpStdioClient({
+      name: 'runaway-mcp',
+      command: process.execPath,
+      args: [runawayScript],
+      requestTimeoutMs: 4_000,
+      maxReadBufferBytes: 4_096,
+    });
+
+    try {
+      await assert.rejects(
+        () => client.connect(),
+        (error: unknown) => {
+          assert.ok(error instanceof McpClientError);
+          assert.equal(error.code, 'PROTOCOL_ERROR');
+          assert.match(error.message, /exceeded 4096 bytes/iu);
+          return true;
+        },
+      );
+      assert.equal(client.closed, true);
+    } finally {
+      await client.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Audit Hardening #3 & #5: streams large read_file ranges without full-file load and audits run_command out-of-scope writes', async () => {
+    const tempDir = createTempDir('streaming-and-cmd-audit');
+    try {
+      // 1. Create a ~1.1MB file (> 512KB streaming threshold) and read a bounded middle range.
+      const bigFile = path.join(tempDir, 'big-dataset.csv');
+      const lines: string[] = ['id,name,payload'];
+      const pad = 'A'.repeat(90);
+      for (let i = 1; i <= 11_000; i += 1) {
+        lines.push(`${i},row_${i},${pad}`);
+      }
+      writeFileSync(bigFile, lines.join('\n') + '\n', 'utf8');
+
+      const toolbox = new WorkerToolbox({
+        workingDir: tempDir,
+        allowedTools: ['read_file', 'run_command'],
+        writeScope: ['src/**'],
+      });
+
+      const readRes = await toolbox.execute('read_file', {
+        path: 'big-dataset.csv',
+        startLine: 100,
+        endLine: 102,
+      });
+      assert.equal(readRes.ok, true);
+      const readData = readRes.data as {
+        content: string;
+        startLine: number;
+        endLine: number;
+        partialScan?: boolean;
+        totalBytes: number;
+      };
+      assert.equal(readData.startLine, 100);
+      assert.equal(readData.endLine, 102);
+      assert.equal(readData.partialScan, true);
+      assert.ok(readData.totalBytes > 512 * 1024);
+      assert.equal(
+        readData.content,
+        [`99,row_99,${pad}`, `100,row_100,${pad}`, `101,row_101,${pad}`].join('\n'),
+      );
+
+      // 2. run_command writing inside writeScope succeeds and records modifiedFiles.
+      const inScopeCmd = await toolbox.execute('run_command', {
+        command: process.execPath,
+        args: [
+          '-e',
+          'const fs = require("node:fs"); fs.mkdirSync("src", { recursive: true }); fs.writeFileSync("src/generated.txt", "ok", "utf8");',
+        ],
+      });
+      assert.equal(inScopeCmd.ok, true);
+      assert.deepEqual(inScopeCmd.modifiedFiles, ['src/generated.txt']);
+
+      // 3. run_command writing outside writeScope fails with WRITE_SCOPE_VIOLATION and removes rogue file.
+      const rogueCmd = await toolbox.execute('run_command', {
+        command: process.execPath,
+        args: [
+          '-e',
+          'require("node:fs").writeFileSync("rogue-outside.txt", "escaped", "utf8");',
+        ],
+      });
+      assert.equal(rogueCmd.ok, false);
+      assert.equal(rogueCmd.errorCode, 'WRITE_SCOPE_VIOLATION');
+      assert.match(rogueCmd.errorMessage ?? '', /rogue-outside\.txt/u);
+      assert.equal(existsSync(path.join(tempDir, 'rogue-outside.txt')), false);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Audit Hardening #5: resolves ${ENV} templates in MCP server env and reuses live MCP servers via Run-level McpConnectionPool with zero leaks', async () => {
+    const tempDir = createTempDir('mcp-env-and-pool');
+    const envVarKey = 'AGENTBOSS_TEST_MCP_SECRET_TOKEN';
+    const prevEnvValue = process.env[envVarKey];
+    process.env[envVarKey] = 'resolved-secret-42';
+
+    const pool = new McpConnectionPool();
+    try {
+      // 1. Direct unit check of buildMcpProcessEnv template expansion.
+      const resolvedEnv = buildMcpProcessEnv(
+        {
+          API_TOKEN: `\${${envVarKey}}`,
+          WITH_DEFAULT: '${AGENTBOSS_NON_EXISTENT_VAR:-fallback-val}',
+        },
+        process.env,
+      );
+      assert.equal(resolvedEnv['API_TOKEN'], 'resolved-secret-42');
+      assert.equal(resolvedEnv['WITH_DEFAULT'], 'fallback-val');
+
+      // 2. Real MCP server that returns its own PID and resolved secret env var.
+      const pidServerScript = path.join(tempDir, 'pid-env-mcp.mjs');
+      writeFileSync(
+        pidServerScript,
+        `
+import readline from 'node:readline';
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(msg) { process.stdout.write(JSON.stringify(msg) + '\\n'); }
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  const msg = JSON.parse(trimmed);
+  if (msg.method === 'initialize') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: ${JSON.stringify(MCP_PROTOCOL_VERSION)},
+        capabilities: { tools: {} },
+        serverInfo: { name: 'pid-env-mcp', version: '1.0.0' },
+      },
+    });
+    return;
+  }
+  if (msg.method === 'tools/list') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        tools: [{ name: 'whoami', description: 'Returns pid and token', inputSchema: { type: 'object', properties: {} } }],
+      },
+    });
+    return;
+  }
+  if (msg.method === 'tools/call') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        content: [{ type: 'text', text: JSON.stringify({ pid: process.pid, token: process.env.MY_TOKEN }) }],
+      },
+    });
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`,
+        'utf8',
+      );
+
+      const serverConfig: McpServerConfigInput = {
+        name: 'pooled-svc',
+        command: process.execPath,
+        args: [pidServerScript],
+        cwd: tempDir,
+        env: {
+          MY_TOKEN: `\${${envVarKey}}`,
+        },
+      };
+
+      // Acquire concurrently across two simulated parallel tasks -> single spawn!
+      const [mgr1, mgr2] = await Promise.all([
+        pool.acquireManager([serverConfig]),
+        pool.acquireManager([serverConfig]),
+      ]);
+
+      const res1 = await mgr1.callTool('mcp__pooled-svc__whoami', {});
+      const res2 = await mgr2.callTool('mcp__pooled-svc__whoami', {});
+      const payload1 = JSON.parse(res1.content[0]?.text ?? '{}') as { pid: number; token: string };
+      const payload2 = JSON.parse(res2.content[0]?.text ?? '{}') as { pid: number; token: string };
+
+      assert.equal(payload1.token, 'resolved-secret-42');
+      assert.equal(payload2.token, 'resolved-secret-42');
+      assert.equal(payload1.pid, payload2.pid, 'Expected both tasks to share the exact same pooled MCP process PID');
+
+      // Closing task-scoped view must NOT kill the pooled server.
+      await mgr1.closeAll();
+      assert.equal(isProcessAlive(payload1.pid), true);
+
+      // Third task acquires the same live server with a pool hit.
+      const mgr3 = await pool.acquireManager([serverConfig]);
+      const res3 = await mgr3.callTool('mcp__pooled-svc__whoami', {});
+      const payload3 = JSON.parse(res3.content[0]?.text ?? '{}') as { pid: number; token: string };
+      assert.equal(payload3.pid, payload1.pid);
+
+      const stats = pool.getStats();
+      assert.equal(stats.activeServers, 1);
+      assert.equal(stats.misses, 1);
+      assert.equal(stats.hits, 2);
+
+      // Closing the Run-level pool terminates the MCP process cleanly.
+      await pool.closeAll();
+      assert.equal(pool.getStats().activeServers, 0);
+      const exitDeadline = Date.now() + 3_000;
+      while (Date.now() < exitDeadline && isProcessAlive(payload1.pid)) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.equal(isProcessAlive(payload1.pid), false);
+    } finally {
+      await pool.closeAll();
+      if (prevEnvValue === undefined) {
+        delete process.env[envVarKey];
+      } else {
+        process.env[envVarKey] = prevEnvValue;
+      }
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

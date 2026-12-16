@@ -1,4 +1,5 @@
 import {
+  createReadStream,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -6,15 +7,18 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import readline from 'node:readline';
 import { z } from 'zod';
 import { computeBufferSha256 } from '../blackboard/workspace.js';
 import {
   assertPathWithinWriteScope,
+  isPathInWriteScope,
   WriteScopeSecurityError,
 } from '../concurrency/write-scope-lock.js';
 import {
@@ -655,6 +659,198 @@ function countOccurrences(haystack: string, needle: string): number {
   }
 }
 
+const STREAMING_EXACT_LINE_COUNT_MAX_BYTES = 512 * 1024;
+const WORKSPACE_AUDIT_IGNORED_DIRS = new Set(['.git', '.agentboss', 'node_modules']);
+
+function snapshotWorkspaceForCommandAudit(workingDir: string): Map<string, string> {
+  const snapshot = new Map<string, string>();
+  const walk = (currentAbs: string, relPrefix: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(currentAbs, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && WORKSPACE_AUDIT_IGNORED_DIRS.has(entry.name)) {
+        continue;
+      }
+      const nextRel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
+      const nextAbs = path.join(currentAbs, entry.name);
+      if (entry.isDirectory()) {
+        walk(nextAbs, nextRel);
+      } else if (entry.isFile()) {
+        try {
+          const st = statSync(nextAbs);
+          snapshot.set(nextRel, `${st.size}:${Math.trunc(st.mtimeMs)}`);
+        } catch {
+          // File vanished between readdir and stat; skip transient entry.
+        }
+      }
+    }
+  };
+  walk(workingDir, '');
+  return snapshot;
+}
+
+function diffWorkspaceForCommandAudit(
+  before: ReadonlyMap<string, string>,
+  after: ReadonlyMap<string, string>,
+  writeScope: readonly string[],
+): {
+  readonly inScopeModified: string[];
+  readonly outOfScopeModified: string[];
+  readonly outOfScopeCreated: string[];
+} {
+  const inScopeModified: string[] = [];
+  const outOfScopeModified: string[] = [];
+  const outOfScopeCreated: string[] = [];
+
+  for (const [relPath, stamp] of after.entries()) {
+    const prevStamp = before.get(relPath);
+    if (prevStamp === stamp) {
+      continue;
+    }
+    if (writeScope.length > 0 && isPathInWriteScope(relPath, writeScope)) {
+      inScopeModified.push(relPath);
+    } else {
+      outOfScopeModified.push(relPath);
+      if (prevStamp === undefined) {
+        outOfScopeCreated.push(relPath);
+      }
+    }
+  }
+
+  for (const relPath of before.keys()) {
+    if (!after.has(relPath)) {
+      if (writeScope.length > 0 && isPathInWriteScope(relPath, writeScope)) {
+        inScopeModified.push(relPath);
+      } else {
+        outOfScopeModified.push(relPath);
+      }
+    }
+  }
+
+  return {
+    inScopeModified: inScopeModified.sort(),
+    outOfScopeModified: outOfScopeModified.sort(),
+    outOfScopeCreated: outOfScopeCreated.sort(),
+  };
+}
+
+function shouldAuditCommandWriteScope(writeScope: readonly string[] | undefined): boolean {
+  if (writeScope === undefined) {
+    return false;
+  }
+  return !writeScope.some((pattern) => {
+    const trimmed = pattern.trim();
+    return trimmed === '**' || trimmed === '**/*' || trimmed === '.' || trimmed === './';
+  });
+}
+
+async function readFileRangeStreaming(
+  absolutePath: string,
+  totalBytes: number,
+  options: {
+    readonly startLine: number;
+    readonly endLine?: number;
+    readonly maxChars: number;
+  },
+): Promise<{
+  readonly content: string;
+  readonly actualEndLine: number;
+  readonly totalLines: number;
+  readonly truncated: boolean;
+  readonly partialScan: boolean;
+}> {
+  if (totalBytes === 0) {
+    return {
+      content: '',
+      actualEndLine: options.startLine,
+      totalLines: 1,
+      truncated: false,
+      partialScan: false,
+    };
+  }
+
+  const stopEarlyAllowed = totalBytes > STREAMING_EXACT_LINE_COUNT_MAX_BYTES;
+  const collected: string[] = [];
+  let collectedChars = 0;
+  let lineNumber = 0;
+  let lastCollectedLine = options.startLine;
+  let truncated = false;
+  let stoppedEarly = false;
+
+  const stream = createReadStream(absolutePath, {
+    encoding: 'utf8',
+    highWaterMark: 64 * 1024,
+  });
+  const rl = readline.createInterface({
+    input: stream,
+    crlfDelay: Infinity,
+  });
+
+  try {
+    for await (const line of rl) {
+      lineNumber += 1;
+      if (lineNumber < options.startLine) {
+        continue;
+      }
+      if (options.endLine !== undefined && lineNumber > options.endLine) {
+        if (stopEarlyAllowed) {
+          stoppedEarly = true;
+          break;
+        }
+        continue;
+      }
+
+      if (!truncated) {
+        const separatorLen = collected.length > 0 ? 1 : 0;
+        const remaining = options.maxChars - collectedChars - separatorLen;
+        if (remaining <= 0) {
+          truncated = true;
+          if (stopEarlyAllowed) {
+            stoppedEarly = true;
+            break;
+          }
+          continue;
+        }
+        if (line.length > remaining) {
+          collected.push(line.slice(0, remaining));
+          collectedChars = options.maxChars;
+          lastCollectedLine = lineNumber;
+          truncated = true;
+          if (stopEarlyAllowed) {
+            stoppedEarly = true;
+            break;
+          }
+        } else {
+          collected.push(line);
+          collectedChars += separatorLen + line.length;
+          lastCollectedLine = lineNumber;
+        }
+      }
+    }
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+
+  const totalLines = Math.max(1, lineNumber);
+  const actualEndLine =
+    options.endLine !== undefined
+      ? Math.max(options.startLine, Math.min(options.endLine, totalLines))
+      : Math.max(options.startLine, lastCollectedLine);
+
+  return {
+    content: collected.join('\n'),
+    actualEndLine,
+    totalLines,
+    truncated,
+    partialScan: stoppedEarly,
+  };
+}
+
 export class WorkerToolbox {
   private readonly config: WorkerToolboxConfig;
   private readonly allowedSet: ReadonlySet<BuiltInToolName>;
@@ -768,7 +964,7 @@ export class WorkerToolbox {
     }
   }
 
-  private executeReadFile(rawArgs: unknown, startedAt: number): ToolExecutionResult {
+  private async executeReadFile(rawArgs: unknown, startedAt: number): Promise<ToolExecutionResult> {
     const parsed = ReadFileArgsSchema.safeParse(rawArgs);
     if (!parsed.success) {
       return this.fail('read_file', startedAt, 'INVALID_TOOL_ARGS', parsed.error.message);
@@ -818,24 +1014,22 @@ export class WorkerToolbox {
         );
       }
 
-      const fullText = readFileSync(resolved.absolutePath, 'utf8');
-      const lines = fullText.split(/\r?\n/u);
-      const totalLines = lines.length;
-      const startIndex = args.startLine !== undefined ? args.startLine - 1 : 0;
-      const endIndex = args.endLine !== undefined ? Math.min(args.endLine, totalLines) : totalLines;
-      const sliced = lines.slice(startIndex, endIndex).join('\n');
-
-      const truncated = sliced.length > args.maxChars;
-      const content = truncated ? sliced.slice(0, args.maxChars) : sliced;
+      const startLine = args.startLine ?? 1;
+      const streamed = await readFileRangeStreaming(resolved.absolutePath, stats.size, {
+        startLine,
+        ...(args.endLine !== undefined ? { endLine: args.endLine } : {}),
+        maxChars: args.maxChars,
+      });
 
       const data = {
         path: resolved.relativePath,
-        content,
-        startLine: startIndex + 1,
-        endLine: Math.max(startIndex + 1, endIndex),
-        totalLines,
+        content: streamed.content,
+        startLine,
+        endLine: streamed.actualEndLine,
+        totalLines: streamed.totalLines,
         totalBytes: stats.size,
-        truncated,
+        truncated: streamed.truncated,
+        ...(streamed.partialScan ? { partialScan: true } : {}),
       };
       return this.succeed('read_file', startedAt, data);
     } catch (error: unknown) {
@@ -1173,6 +1367,11 @@ export class WorkerToolbox {
     const hasExplicitArgs = args.args !== undefined && args.args.length > 0;
     const useShell = args.shell ?? !hasExplicitArgs;
 
+    const auditWriteScope = shouldAuditCommandWriteScope(this.config.writeScope);
+    const preSnapshot = auditWriteScope
+      ? snapshotWorkspaceForCommandAudit(this.workingDir)
+      : undefined;
+
     const guarded = await runGuardedProcess({
       command: args.command,
       args: args.args ?? [],
@@ -1186,8 +1385,29 @@ export class WorkerToolbox {
       abortSignal: callOptions?.abortSignal,
     });
 
+    let commandModifiedInScope: string[] = [];
+    let outOfScopeViolations: string[] = [];
+    if (auditWriteScope && preSnapshot !== undefined && this.config.writeScope !== undefined) {
+      const postSnapshot = snapshotWorkspaceForCommandAudit(this.workingDir);
+      const diff = diffWorkspaceForCommandAudit(preSnapshot, postSnapshot, this.config.writeScope);
+      commandModifiedInScope = diff.inScopeModified;
+      outOfScopeViolations = diff.outOfScopeModified;
+
+      for (const relPath of diff.inScopeModified) {
+        this.modifiedFileSet.add(relPath);
+        this.onFileModified?.(relPath);
+      }
+      for (const rogueFile of diff.outOfScopeCreated) {
+        try {
+          rmSync(path.resolve(this.workingDir, rogueFile), { force: true });
+        } catch {
+          // Best-effort cleanup of rogue out-of-scope file created by run_command.
+        }
+      }
+    }
+
     const data = {
-      ok: guarded.ok,
+      ok: guarded.ok && outOfScopeViolations.length === 0,
       exitCode: guarded.exitCode,
       signal: guarded.signal,
       terminationReason: guarded.terminationReason,
@@ -1202,10 +1422,42 @@ export class WorkerToolbox {
       stdoutTruncated: guarded.stdoutTruncated,
       stderrTruncated: guarded.stderrTruncated,
       durationMs: guarded.durationMs,
+      ...(outOfScopeViolations.length > 0 ? { outOfScopeViolations } : {}),
     };
 
+    if (outOfScopeViolations.length > 0 && !guarded.killed && !guarded.aborted) {
+      return {
+        ok: false,
+        toolName: 'run_command',
+        output: JSON.stringify(data),
+        data,
+        isError: true,
+        errorCode: 'WRITE_SCOPE_VIOLATION',
+        errorMessage: `run_command modified file(s) outside declared writeScope: ${outOfScopeViolations.slice(0, 5).join(', ')}`,
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
+    }
+
     if (guarded.ok) {
-      return this.succeed('run_command', startedAt, data);
+      // Compact LLM-facing output (omits 10+ redundant false watchdog status booleans),
+      // while preserving full structured `data` for programmatic callers.
+      const compactSuccess: Record<string, unknown> = {
+        exitCode: guarded.exitCode ?? 0,
+        durationMs: guarded.durationMs,
+        ...(guarded.stdout.length > 0 ? { stdout: guarded.stdout } : {}),
+        ...(guarded.stderr.length > 0 ? { stderr: guarded.stderr } : {}),
+        ...(guarded.stdoutTruncated ? { stdoutTruncated: true } : {}),
+        ...(guarded.stderrTruncated ? { stderrTruncated: true } : {}),
+      };
+      return {
+        ok: true,
+        toolName: 'run_command',
+        output: JSON.stringify(compactSuccess),
+        data,
+        isError: false,
+        ...(commandModifiedInScope.length > 0 ? { modifiedFiles: commandModifiedInScope } : {}),
+        durationMs: Math.max(0, Date.now() - startedAt),
+      };
     }
 
     const errorCode: ToolErrorCode = guarded.killed

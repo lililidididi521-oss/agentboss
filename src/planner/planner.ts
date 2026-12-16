@@ -665,8 +665,12 @@ export function buildPlannerPrompt(input: PlanGoalInput): BuiltLlmPrompt {
 
   lines.push(
     '',
-    '## Required JSON Output Schema',
-    '{"planId":"optional-id","goal":"overall goal","summary":"optional concise summary","tasks":[{"id":"task-1","title":"Short title","goal":"<=360 chars","skillPack":"pack-id","dependsOn":[],"tier":"tier-1","inputs":[],"expectedOutputs":[{"path":"out/file.md","format":"markdown"}],"writeScope":["out/file.md"],"acceptanceCriteria":["verifiable criterion"]}]}',
+    '## Required JSON Output Schema (STRICT — no extra unknown keys)',
+    '- `inputs` MUST be an array of objects `{"path":"rel/path","summary":"<=80 char summary","readOnly":true}` (NEVER plain strings!) or `[]`.',
+    '- `expectedOutputs` MUST be 1..8 objects `{"path":"rel/path","format":"code"|"markdown"|"json"|"csv"|"text"|"any","description":"optional <=100 chars"}`.',
+    '- `acceptanceCriteria` MUST be 1..6 strings (each <=120 chars). `goal` MUST be <=360 chars.',
+    '- Include deterministic Gate 1 `scriptChecks` whenever possible (supports `file_exists`, `min_bytes`, `json_valid`, `csv_schema`, `regex_match`, `command`, `urls_alive` with literal `path` or dynamic `target` like `"@expectedOutputs"` / `"@format:code"` / `"@format:csv"`).',
+    '{"planId":"optional-id","goal":"overall goal","summary":"optional concise summary","tasks":[{"id":"task-1","title":"Short title","goal":"<=360 chars","skillPack":"pack-id","dependsOn":[],"tier":"tier-1","inputs":[{"path":"in/file.txt","summary":"<=80 char summary","readOnly":true}],"expectedOutputs":[{"path":"out/file.md","format":"markdown"}],"writeScope":["out/file.md"],"acceptanceCriteria":["verifiable criterion <=120 chars"],"scriptChecks":[{"type":"min_bytes","target":"@format:markdown","minBytes":120}]}]}',
   );
 
   const user = lines.join('\n');

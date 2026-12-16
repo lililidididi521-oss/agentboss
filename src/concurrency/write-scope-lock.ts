@@ -4,6 +4,13 @@ import { z } from 'zod';
 
 const WINDOWS_DRIVE_PREFIX_REGEX = /^[A-Za-z]:/u;
 const MAX_CHAR_CLASS_EXPANSION = 256;
+const MAX_BRACE_EXPANSIONS = 64;
+export const DEFAULT_CASE_INSENSITIVE_FS =
+  process.platform === 'win32' || process.platform === 'darwin';
+
+export interface WriteScopeMatchOptions {
+  readonly caseInsensitive?: boolean;
+}
 
 export const WRITE_SCOPE_SECURITY_ERROR_CODES = [
   'EMPTY_PATH',
@@ -215,6 +222,61 @@ export function normalizeWriteScopePattern(rawPattern: string): string {
   return collapsed.join('/');
 }
 
+export function expandBracePattern(pattern: string): string[] {
+  const openIdx = pattern.indexOf('{');
+  if (openIdx === -1) {
+    return [pattern];
+  }
+
+  // Find matching closing brace supporting flat or nested braces.
+  let depth = 0;
+  let closeIdx = -1;
+  const commas: number[] = [];
+  for (let i = openIdx; i < pattern.length; i += 1) {
+    const ch = pattern[i];
+    if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        closeIdx = i;
+        break;
+      }
+    } else if (ch === ',' && depth === 1) {
+      commas.push(i);
+    }
+  }
+
+  if (closeIdx === -1 || commas.length === 0) {
+    return [pattern];
+  }
+
+  const prefix = pattern.slice(0, openIdx);
+  const suffix = pattern.slice(closeIdx + 1);
+  const branches: string[] = [];
+  let prev = openIdx + 1;
+  for (const commaIdx of commas) {
+    branches.push(pattern.slice(prev, commaIdx));
+    prev = commaIdx + 1;
+  }
+  branches.push(pattern.slice(prev, closeIdx));
+
+  const expanded: string[] = [];
+  for (const branch of branches) {
+    for (const sub of expandBracePattern(`${prefix}${branch}${suffix}`)) {
+      expanded.push(sub);
+      if (expanded.length >= MAX_BRACE_EXPANSIONS) {
+        throw new WriteScopeSecurityError(
+          'INVALID_SCOPE',
+          `Brace expansion in writeScope pattern "${pattern}" exceeded maximum limit (${MAX_BRACE_EXPANSIONS})`,
+          pattern,
+        );
+      }
+    }
+  }
+  return expanded;
+}
+
 export function normalizeWriteScope(writeScope: readonly string[]): string[] {
   const parsed = WriteScopePatternsSchema.safeParse(writeScope);
   if (!parsed.success) {
@@ -227,10 +289,12 @@ export function normalizeWriteScope(writeScope: readonly string[]): string[] {
   const seen = new Set<string>();
   const normalized: string[] = [];
   for (const rawPattern of parsed.data) {
-    const pattern = normalizeWriteScopePattern(rawPattern);
-    if (!seen.has(pattern)) {
-      seen.add(pattern);
-      normalized.push(pattern);
+    for (const branchPattern of expandBracePattern(rawPattern)) {
+      const pattern = normalizeWriteScopePattern(branchPattern);
+      if (!seen.has(pattern)) {
+        seen.add(pattern);
+        normalized.push(pattern);
+      }
     }
   }
   return normalized;
@@ -579,27 +643,49 @@ function isLiteralStrictPrefixOf(
   return true;
 }
 
-export function patternsOverlap(patternA: string, patternB: string): boolean {
-  const normA = normalizeWriteScopePattern(patternA);
-  const normB = normalizeWriteScopePattern(patternB);
+function applyCaseSensitivity(value: string, caseInsensitive: boolean): string {
+  return caseInsensitive ? value.toLowerCase() : value;
+}
 
-  if (normA === normB || normA === '**' || normB === '**') {
-    return true;
+export function patternsOverlap(
+  patternA: string,
+  patternB: string,
+  options: WriteScopeMatchOptions = {},
+): boolean {
+  const caseInsensitive = options.caseInsensitive ?? DEFAULT_CASE_INSENSITIVE_FS;
+  const expandedA = expandBracePattern(patternA).map((p) =>
+    applyCaseSensitivity(normalizeWriteScopePattern(p), caseInsensitive),
+  );
+  const expandedB = expandBracePattern(patternB).map((p) =>
+    applyCaseSensitivity(normalizeWriteScopePattern(p), caseInsensitive),
+  );
+
+  for (const normA of expandedA) {
+    for (const normB of expandedB) {
+      if (normA === normB || normA === '**' || normB === '**') {
+        return true;
+      }
+
+      const segsA = normA.split('/');
+      const segsB = normB.split('/');
+
+      if (segmentArraysIntersect(segsA, segsB)) {
+        return true;
+      }
+
+      if (isLiteralStrictPrefixOf(segsA, segsB) || isLiteralStrictPrefixOf(segsB, segsA)) {
+        return true;
+      }
+    }
   }
 
-  const segsA = normA.split('/');
-  const segsB = normB.split('/');
-
-  if (segmentArraysIntersect(segsA, segsB)) {
-    return true;
-  }
-
-  return isLiteralStrictPrefixOf(segsA, segsB) || isLiteralStrictPrefixOf(segsB, segsA);
+  return false;
 }
 
 export function findWriteScopeOverlaps(
   scopeA: readonly string[],
   scopeB: readonly string[],
+  options: WriteScopeMatchOptions = {},
 ): WriteScopeOverlapDetail[] {
   const normalizedA = normalizeWriteScope(scopeA);
   const normalizedB = normalizeWriteScope(scopeB);
@@ -607,7 +693,7 @@ export function findWriteScopeOverlaps(
 
   for (const patternA of normalizedA) {
     for (const patternB of normalizedB) {
-      if (patternsOverlap(patternA, patternB)) {
+      if (patternsOverlap(patternA, patternB, options)) {
         overlaps.push({
           requestedPattern: patternA,
           conflictingPattern: patternB,
@@ -622,8 +708,9 @@ export function findWriteScopeOverlaps(
 export function writeScopesOverlap(
   scopeA: readonly string[],
   scopeB: readonly string[],
+  options: WriteScopeMatchOptions = {},
 ): boolean {
-  return findWriteScopeOverlaps(scopeA, scopeB).length > 0;
+  return findWriteScopeOverlaps(scopeA, scopeB, options).length > 0;
 }
 
 export function detectStaticScopeConflicts(
@@ -712,11 +799,19 @@ function matchNormalizedPathAgainstPattern(
 export function isPathInWriteScope(
   relativePath: string,
   writeScope: readonly string[],
+  options: WriteScopeMatchOptions = {},
 ): boolean {
-  const normalizedTarget = normalizeTargetRelativePath(relativePath);
+  const caseInsensitive = options.caseInsensitive ?? DEFAULT_CASE_INSENSITIVE_FS;
+  const normalizedTarget = applyCaseSensitivity(
+    normalizeTargetRelativePath(relativePath),
+    caseInsensitive,
+  );
   const normalizedScope = normalizeWriteScope(writeScope);
   return normalizedScope.some((pattern) =>
-    matchNormalizedPathAgainstPattern(normalizedTarget, pattern),
+    matchNormalizedPathAgainstPattern(
+      normalizedTarget,
+      applyCaseSensitivity(pattern, caseInsensitive),
+    ),
   );
 }
 
@@ -886,12 +981,81 @@ function toAbortError(reason: unknown): Error {
 export class WriteScopeLockManager {
   private readonly activeLocks: ActiveLockRecord[] = [];
   private readonly waitingQueue: InternalWaiter[] = [];
+  private readonly fairWaiters: Array<{ readonly taskId: string; readonly writeScope: readonly string[] }> =
+    [];
+  private readonly matchOptions: WriteScopeMatchOptions;
   private leaseCounter = 0;
   private requestCounter = 0;
+
+  constructor(options: WriteScopeMatchOptions = {}) {
+    this.matchOptions = options;
+  }
 
   inspectConflicts(writeScope: readonly string[]): WriteScopeConflict[] {
     const normalizedScope = normalizeWriteScope(writeScope);
     return this.findActiveConflictsNormalized(normalizedScope);
+  }
+
+  /**
+   * Starvation-free polling acquisition for deterministic event-loop schedulers:
+   * remembers failed broad-scope waiters in FIFO order so later overlapping narrow-scope
+   * tasks cannot jump the queue and starve them, while disjoint tasks still proceed immediately.
+   */
+  tryAcquireFair(taskId: string, writeScope: readonly string[]): TryAcquireResult {
+    const safeTaskId = TaskLockIdSchema.parse(taskId);
+    const normalizedScope = normalizeWriteScope(writeScope);
+
+    const conflicts = this.findActiveConflictsNormalized(normalizedScope);
+    const myIndex = this.fairWaiters.findIndex((entry) => entry.taskId === safeTaskId);
+    const priorEnd = myIndex === -1 ? this.fairWaiters.length : myIndex;
+
+    const priorBlockingConflicts: WriteScopeConflict[] = [];
+    for (let i = 0; i < priorEnd; i += 1) {
+      const earlier = this.fairWaiters[i];
+      if (earlier === undefined) {
+        continue;
+      }
+      const overlaps = findWriteScopeOverlaps(normalizedScope, earlier.writeScope, this.matchOptions);
+      if (overlaps.length > 0) {
+        priorBlockingConflicts.push({
+          holderTaskId: earlier.taskId,
+          holderWriteScope: [...earlier.writeScope],
+          overlaps,
+        });
+      }
+    }
+
+    const allConflicts = [...conflicts, ...priorBlockingConflicts];
+    if (allConflicts.length > 0) {
+      if (myIndex === -1) {
+        this.fairWaiters.push({ taskId: safeTaskId, writeScope: normalizedScope });
+      }
+      return {
+        acquired: false,
+        conflicts: allConflicts,
+        holderTaskIds: Array.from(new Set(allConflicts.map((c) => c.holderTaskId))),
+      };
+    }
+
+    if (myIndex !== -1) {
+      this.fairWaiters.splice(myIndex, 1);
+    }
+
+    const lease = this.createActiveLease(safeTaskId, normalizedScope);
+    return {
+      acquired: true,
+      lease,
+      conflicts: [],
+    };
+  }
+
+  cancelFairWaiter(taskId: string): boolean {
+    const idx = this.fairWaiters.findIndex((entry) => entry.taskId === taskId);
+    if (idx !== -1) {
+      this.fairWaiters.splice(idx, 1);
+      return true;
+    }
+    return false;
   }
 
   tryAcquire(taskId: string, writeScope: readonly string[]): TryAcquireResult {
@@ -1070,6 +1234,7 @@ export class WriteScopeLockManager {
       record.released = true;
     }
     this.activeLocks.length = 0;
+    this.fairWaiters.length = 0;
 
     const cancelledWaiters = this.waitingQueue.splice(0, this.waitingQueue.length);
     for (const waiter of cancelledWaiters) {
@@ -1114,7 +1279,7 @@ export class WriteScopeLockManager {
   private findActiveConflictsNormalized(normalizedScope: readonly string[]): WriteScopeConflict[] {
     const conflicts: WriteScopeConflict[] = [];
     for (const active of this.activeLocks) {
-      const overlaps = findWriteScopeOverlaps(normalizedScope, active.writeScope);
+      const overlaps = findWriteScopeOverlaps(normalizedScope, active.writeScope, this.matchOptions);
       if (overlaps.length > 0) {
         conflicts.push({
           holderTaskId: active.taskId,
@@ -1128,7 +1293,7 @@ export class WriteScopeLockManager {
 
   private hasQueuedConflictNormalized(normalizedScope: readonly string[]): boolean {
     for (const waiter of this.waitingQueue) {
-      if (findWriteScopeOverlaps(normalizedScope, waiter.writeScope).length > 0) {
+      if (findWriteScopeOverlaps(normalizedScope, waiter.writeScope, this.matchOptions).length > 0) {
         return true;
       }
     }

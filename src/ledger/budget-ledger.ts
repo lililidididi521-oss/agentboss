@@ -431,6 +431,12 @@ export class BudgetLedger implements RouteBudgetChecker {
     return this.taskTrackers.get(validTaskId)?.budget ?? this.defaultTaskBudget;
   }
 
+  public getTaskAttemptUsage(taskId: string, attempt: number): UsageTotals | undefined {
+    const validTaskId = TaskIdSchema.parse(taskId);
+    const attemptAcc = this.getAttemptAccumulator(validTaskId, attempt);
+    return attemptAcc !== undefined ? toUsageTotals(attemptAcc) : undefined;
+  }
+
   public canAfford(estimatedMinReserveUsd: number): boolean {
     const reserveNanoUsd = usdToNanoUsd(estimatedMinReserveUsd);
     if (this.circuitBroken || this.totalAcc.costNanoUsd >= this.maxTotalNanoUsd) {

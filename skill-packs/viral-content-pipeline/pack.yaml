@@ -11,7 +11,15 @@ allowedTools:
   - list_dir
   - web_search
 mcpServers: []
-scriptChecks: []
+scriptChecks:
+  - type: min_bytes
+    target: '@format:markdown'
+    minBytes: 80
+  - type: regex_match
+    target: '@format:markdown'
+    pattern: 'in this fast-paced digital era|seamless synergy|as everyone knows|在当今快速发展的数字时代|众所周知'
+    flags: i
+    mustMatch: false
 blindQaChecklist:
   - Opening 3-second hook is concrete, tension-driven, and grabs attention immediately without a generic warm-up.
   - Pacing stays tight with high information density; every beat or storyboard scene advances a concrete visual or insight.

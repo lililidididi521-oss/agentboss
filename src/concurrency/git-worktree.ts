@@ -1,4 +1,3 @@
-import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -7,6 +6,8 @@ import {
   SafeRunIdSchema,
   SafeTaskIdSchema,
 } from '../blackboard/workspace.js';
+import { runGuardedProcess } from '../workers/watchdog.js';
+import { isPathInWriteScope } from './write-scope-lock.js';
 
 export const DEFAULT_GIT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_DIFF_PATCH_CHARS = 5_000;
@@ -26,6 +27,7 @@ export const GIT_WORKTREE_ERROR_CODES = [
   'WORKTREE_NOT_FOUND',
   'WORKTREE_RELEASED',
   'VERIFICATION_REQUIRED',
+  'WRITE_SCOPE_VIOLATION',
   'GIT_COMMAND_FAILED',
   'GIT_COMMAND_TIMEOUT',
   'INVALID_REF_NAME',
@@ -95,8 +97,15 @@ export const MergeWorktreeOptionsSchema = z.strictObject({
   verification: MergeVerificationProofSchema,
   commitMessage: z.string().trim().min(1).max(240).optional(),
   mergeMessage: z.string().trim().min(1).max(240).optional(),
+  writeScope: z.array(z.string().min(1)).min(1).readonly().optional(),
   cleanupOnFinish: z.boolean().default(true),
 });
+
+export interface WorktreeWriteScopeAuditResult {
+  readonly ok: boolean;
+  readonly inScopeFiles: readonly string[];
+  readonly outOfScopeFiles: readonly string[];
+}
 
 export type MergeWorktreeOptions = z.input<typeof MergeWorktreeOptionsSchema>;
 
@@ -286,27 +295,8 @@ function maybePruneSharedRepoLocks(key: string, locks: SharedRepoLocks): void {
   }
 }
 
-function killProcessTreeSync(pid: number | undefined): void {
-  if (pid === undefined || pid <= 0) {
-    return;
-  }
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-    return;
-  }
-  try {
-    process.kill(pid, 'SIGKILL');
-  } catch {
-    // Child process may have already exited before kill signal was delivered.
-  }
-}
-
-function buildGitEnv(): NodeJS.ProcessEnv {
+function buildGitEnv(): Readonly<Record<string, string | undefined>> {
   return {
-    ...process.env,
     GIT_TERMINAL_PROMPT: '0',
     GIT_ASKPASS: '',
     LC_ALL: 'C',
@@ -326,83 +316,44 @@ async function execGit(
     readonly timeoutMs: number;
   },
 ): Promise<GitCommandResult> {
-  return new Promise<GitCommandResult>((resolve, reject) => {
-    const child = spawn(options.gitBin, [...args], {
-      cwd,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true,
-      env: buildGitEnv(),
-    });
-
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let settled = false;
-    let timedOut = false;
-
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killProcessTreeSync(child.pid);
-    }, options.timeoutMs);
-
-    const finish = (handler: () => void): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      handler();
-    };
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdoutChunks.push(chunk);
-    });
-
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderrChunks.push(chunk);
-    });
-
-    child.once('error', (error: Error) => {
-      finish(() => {
-        reject(
-          new GitWorktreeError(
-            'GIT_COMMAND_FAILED',
-            `Failed to execute git command (${formatGitCommand(options.gitBin, args)}): ${error.message}`,
-            {
-              command: formatGitCommand(options.gitBin, args),
-            },
-          ),
-        );
-      });
-    });
-
-    child.once('close', (code: number | null) => {
-      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
-      const stderr = Buffer.concat(stderrChunks).toString('utf8');
-
-      finish(() => {
-        if (timedOut) {
-          reject(
-            new GitWorktreeError(
-              'GIT_COMMAND_TIMEOUT',
-              `Git command timed out after ${options.timeoutMs}ms: ${formatGitCommand(options.gitBin, args)}`,
-              {
-                command: formatGitCommand(options.gitBin, args),
-                stdout,
-                stderr,
-              },
-            ),
-          );
-          return;
-        }
-        resolve({
-          exitCode: code ?? 1,
-          stdout,
-          stderr,
-          args,
-        });
-      });
-    });
+  const result = await runGuardedProcess({
+    command: options.gitBin,
+    args: [...args],
+    cwd,
+    env: buildGitEnv(),
+    timeoutMs: options.timeoutMs,
+    idleTimeoutMs: options.timeoutMs,
+    detectInteractivePrompts: false,
   });
+
+  if (result.terminationReason === 'SPAWN_ERROR') {
+    throw new GitWorktreeError(
+      'GIT_COMMAND_FAILED',
+      `Failed to execute git command (${formatGitCommand(options.gitBin, args)}): ${result.spawnError ?? 'spawn error'}`,
+      {
+        command: formatGitCommand(options.gitBin, args),
+      },
+    );
+  }
+
+  if (result.timedOut || result.idleTimedOut) {
+    throw new GitWorktreeError(
+      'GIT_COMMAND_TIMEOUT',
+      `Git command timed out after ${options.timeoutMs}ms: ${formatGitCommand(options.gitBin, args)}`,
+      {
+        command: formatGitCommand(options.gitBin, args),
+        stdout: result.stdout,
+        stderr: result.stderr,
+      },
+    );
+  }
+
+  return {
+    exitCode: result.exitCode ?? 1,
+    stdout: result.stdout,
+    stderr: result.stderr,
+    args,
+  };
 }
 
 function assertGitRefSegmentSafe(segment: string, label: string): void {
@@ -1235,6 +1186,7 @@ export class GitWorktreeManager {
         const worktreeCommit = await this.commitWorktreeChangesIfNeeded(
           record,
           validated.commitMessage ?? `agentboss(${record.taskId}): attempt ${record.attempt}`,
+          validated.writeScope,
         );
 
         return this.withRepoMutex(async () => {
@@ -1391,6 +1343,20 @@ export class GitWorktreeManager {
             };
           }
 
+          const isUntrackedOverwrite = /would be overwritten by merge/iu.test(combinedOutput);
+          if (isUntrackedOverwrite) {
+            throw new GitWorktreeError(
+              'DIRTY_MAIN_REPO',
+              `Main repository contains untracked files that would be overwritten by merge: ${mergeRes.stderr.trim() || mergeRes.stdout.trim()}`,
+              {
+                command: formatGitCommand(this.gitBin, mergeRes.args),
+                exitCode: mergeRes.exitCode,
+                stdout: mergeRes.stdout,
+                stderr: mergeRes.stderr,
+              },
+            );
+          }
+
           throw new GitWorktreeError(
             'GIT_COMMAND_FAILED',
             `git merge --no-ff failed unexpectedly: ${mergeRes.stderr.trim() || mergeRes.stdout.trim()}`,
@@ -1492,18 +1458,148 @@ export class GitWorktreeManager {
     return record;
   }
 
+  /**
+   * Audits ALL created, modified, deleted, or committed paths inside the worktree
+   * against the task's declared writeScope (catches out-of-scope edits from run_command / external CLIs).
+   */
+  async auditWorktreeWriteScope(
+    handleOrId: GitWorktreeHandle | string,
+    writeScope: readonly string[],
+  ): Promise<WorktreeWriteScopeAuditResult> {
+    const record = this.requireActiveRecord(handleOrId);
+    const changedPaths = await this.collectAllWorktreeChangedPaths(record);
+    const inScopeFiles: string[] = [];
+    const outOfScopeFiles: string[] = [];
+
+    for (const relPath of changedPaths) {
+      if (isPathInWriteScope(relPath, writeScope)) {
+        inScopeFiles.push(relPath);
+      } else {
+        outOfScopeFiles.push(relPath);
+      }
+    }
+
+    inScopeFiles.sort();
+    outOfScopeFiles.sort();
+    return {
+      ok: outOfScopeFiles.length === 0,
+      inScopeFiles,
+      outOfScopeFiles,
+    };
+  }
+
+  /**
+   * Cleans up stale MERGE_HEAD, orphaned worktree directories, and leftover run branches
+   * before resuming a crashed run (Audit Hardening #4).
+   */
+  async recoverStaleRunState(): Promise<void> {
+    if (!(await isGitRepository(this.projectRoot, this.gitBin, this.gitTimeoutMs))) {
+      return;
+    }
+    await this.withRepoMutex(async () => {
+      await this.abortFailedMerge();
+      await this.git(this.projectRoot, ['worktree', 'prune']);
+      const runBranches = await this.listRunBranches();
+      for (const branch of runBranches) {
+        await this.git(this.projectRoot, ['branch', '-D', branch]);
+      }
+      if (existsSync(this.worktreesDir)) {
+        rmSync(this.worktreesDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      }
+    });
+  }
+
+  private async collectAllWorktreeChangedPaths(record: InternalWorktreeRecord): Promise<string[]> {
+    const pathSet = new Set<string>();
+
+    const statusRes = await this.gitOrThrow(record.worktreePath, [
+      '-c',
+      'core.quotepath=false',
+      'status',
+      '--porcelain',
+      '-uall',
+    ]);
+    for (const rawLine of statusRes.stdout.split(/\r?\n/u)) {
+      if (rawLine.length < 4) {
+        continue;
+      }
+      const pathPart = rawLine.slice(3).trim();
+      const arrowIdx = pathPart.indexOf(' -> ');
+      const cleaned = (arrowIdx >= 0 ? pathPart.slice(arrowIdx + 4) : pathPart)
+        .replace(/^"(.*)"$/u, '$1')
+        .replaceAll('\\', '/');
+      if (cleaned.length > 0) {
+        pathSet.add(cleaned);
+      }
+    }
+
+    const headRes = await this.gitOrThrow(record.worktreePath, ['rev-parse', 'HEAD']);
+    const currentHead = headRes.stdout.trim();
+    if (currentHead !== record.baseCommit) {
+      const committedRes = await this.gitOrThrow(record.worktreePath, [
+        '-c',
+        'core.quotepath=false',
+        'diff',
+        '--name-only',
+        record.baseCommit,
+        currentHead,
+      ]);
+      for (const line of committedRes.stdout.split(/\r?\n/u)) {
+        const cleaned = line.trim().replaceAll('\\', '/');
+        if (cleaned.length > 0) {
+          pathSet.add(cleaned);
+        }
+      }
+    }
+
+    return Array.from(pathSet).sort();
+  }
+
   private async commitWorktreeChangesIfNeeded(
     record: InternalWorktreeRecord,
     commitMessage: string,
+    allowedWriteScope?: readonly string[],
   ): Promise<string> {
     const statusRes = await this.gitOrThrow(record.worktreePath, [
       '-c',
       'core.quotepath=false',
       'status',
       '--porcelain',
+      '-uall',
     ]);
+
+    if (allowedWriteScope !== undefined && allowedWriteScope.length > 0) {
+      const audit = await this.auditWorktreeWriteScope(record.handle, allowedWriteScope);
+      if (!audit.ok) {
+        throw new GitWorktreeError(
+          'WRITE_SCOPE_VIOLATION',
+          `Worktree "${record.worktreeId}" modified file(s) outside declared writeScope: ${audit.outOfScopeFiles.slice(0, 5).join(', ')}`,
+        );
+      }
+    }
+
     if (statusRes.stdout.trim().length > 0) {
-      await this.gitOrThrow(record.worktreePath, ['add', '-A']);
+      if (allowedWriteScope !== undefined && allowedWriteScope.length > 0) {
+        const unstagedPaths: string[] = [];
+        for (const rawLine of statusRes.stdout.split(/\r?\n/u)) {
+          if (rawLine.length < 4) {
+            continue;
+          }
+          const pathPart = rawLine.slice(3).trim();
+          const arrowIdx = pathPart.indexOf(' -> ');
+          const cleaned = (arrowIdx >= 0 ? pathPart.slice(arrowIdx + 4) : pathPart)
+            .replace(/^"(.*)"$/u, '$1')
+            .replaceAll('\\', '/');
+          if (cleaned.length > 0) {
+            unstagedPaths.push(cleaned);
+          }
+        }
+        if (unstagedPaths.length > 0) {
+          await this.gitOrThrow(record.worktreePath, ['add', '--', ...unstagedPaths]);
+        }
+      } else {
+        await this.gitOrThrow(record.worktreePath, ['add', '-A']);
+      }
       const commitRes = await this.git(record.worktreePath, [
         '-c',
         `user.name=${this.commitAuthorName}`,

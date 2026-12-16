@@ -772,8 +772,10 @@ describe('Milestone 11: ApiWorkerAdapter', () => {
       assert.equal(receiptB.status, 'FAILED');
       assert.equal(callsB, 1);
       assert.match(receiptB.summary, /budget/iu);
-      // Ledger must not be mutated/double-counted by ApiWorkerAdapter; spentUsd remains $0.95 until orchestrator records receipt.
-      assert.equal(ledger.getSpentUsd(), 0.95);
+      // Real-time per-turn ledger debit immediately reflects the $0.08 turn ($0.95 + $0.08 = $1.03)
+      // and trips the run circuit breaker so concurrent tasks cannot collectively blow past maxTotalUsd.
+      assert.equal(ledger.getSpentUsd(), 1.03);
+      assert.equal(ledger.isCircuitBroken(), true);
 
       // Case C: pre-tripped run-level BudgetLedger prevents even Turn 1 LLM invocation.
       const brokenLedger = new BudgetLedger({
@@ -1259,6 +1261,216 @@ describe('Milestone 11: MockWorkerAdapter', () => {
       } finally {
         clearTimeout(abortTimer);
       }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Audit Hardening #2: ApiWorkerAdapter error diagnostic preservation', () => {
+  it('preserves run_command stderr/stdout stack traces (head + tail) and web_fetch error body when tools fail', async () => {
+    const tempDir = createTempDir('error-diagnostics');
+    try {
+      const seenToolMessages: string[] = [];
+      let turn = 0;
+
+      const llmClient = new UnifiedLlmClient({
+        mockResponder: (req: LlmChatRequest) => {
+          turn += 1;
+          for (const msg of req.messages) {
+            if (msg.role === 'tool' && !seenToolMessages.includes(msg.content)) {
+              seenToolMessages.push(msg.content);
+            }
+          }
+          if (turn === 1) {
+            return makeLlmResponse({
+              toolCalls: [
+                {
+                  id: 'call-cmd-fail',
+                  name: 'run_command',
+                  arguments: {
+                    command: process.execPath,
+                    args: [
+                      '-e',
+                      'process.stdout.write("HEAD_CONTEXT_MARKER\\n" + "x".repeat(4500) + "\\n"); process.stderr.write("TypeError: Cannot read properties of undefined at src/app.ts:42:9\\n"); process.exit(1);',
+                    ],
+                  },
+                },
+              ],
+            });
+          }
+          if (turn === 2) {
+            return makeLlmResponse({
+              toolCalls: [
+                {
+                  id: 'call-fetch-fail',
+                  name: 'web_fetch',
+                  arguments: { url: 'https://api.example.test/fail' },
+                },
+              ],
+            });
+          }
+          if (turn === 3) {
+            return makeLlmResponse({
+              toolCalls: [
+                {
+                  id: 'call-write',
+                  name: 'write_file',
+                  arguments: { path: 'out/result.txt', content: 'recovered after seeing stack\n' },
+                },
+              ],
+            });
+          }
+          return makeLlmResponse({
+            content: JSON.stringify({ status: 'SUBMITTED', summary: 'Fixed after inspecting stderr.' }),
+          });
+        },
+      });
+
+      const fakeFetch: typeof fetch = async () =>
+        new Response('{"error":"upstream rate limit exceeded"}', {
+          status: 500,
+          headers: { 'content-type': 'application/json' },
+        });
+
+      const adapter = new ApiWorkerAdapter({
+        llmClient,
+        models: {
+          'tier-1': createMockProfile(),
+          'tier-2': createMockProfile({ model: 'mock-tier-2' }),
+        },
+        fetchImpl: fakeFetch,
+      });
+
+      const { ctx } = createContext({
+        rootDir: tempDir,
+        skillPack: createSkillPack({
+          allowedTools: ['read_file', 'write_file', 'run_command', 'web_fetch'],
+        }),
+      });
+
+      const receipt = await adapter.execute(ctx);
+      assert.equal(receipt.status, 'SUBMITTED');
+
+      const cmdErrorMsg = seenToolMessages.find((m) => m.includes('[ERROR:COMMAND_FAILED]'));
+      assert.ok(cmdErrorMsg !== undefined, 'Expected COMMAND_FAILED tool message');
+      assert.match(cmdErrorMsg, /TypeError: Cannot read properties of undefined at src\/app\.ts:42:9/u);
+      assert.match(cmdErrorMsg, /HEAD_CONTEXT_MARKER/u);
+
+      const fetchErrorMsg = seenToolMessages.find((m) => m.includes('[ERROR:NETWORK_ERROR]'));
+      assert.ok(fetchErrorMsg !== undefined, 'Expected NETWORK_ERROR tool message');
+      assert.match(fetchErrorMsg, /upstream rate limit exceeded/u);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('folds historical tool outputs (>2 turns old), dehydrates large write_file args, slims user prompt, and debits BudgetLedger in real time per turn', async () => {
+    const tempDir = createTempDir('token-compaction-realtime-ledger');
+    try {
+      mkdirSync(path.join(tempDir, 'inputs'), { recursive: true });
+      writeFileSync(path.join(tempDir, 'inputs', 'large.txt'), `${'LINE_CONTENT_0123456789\n'.repeat(180)}`, 'utf8');
+
+      const hugeWrittenCode = `export const payload = "${'A'.repeat(6_000)}";\n`;
+      const ledger = new BudgetLedger({ runId: 'run-m11-001', maxTotalUsd: 0.05 });
+      const capturedTurnMessages: LlmChatRequest['messages'][] = [];
+      let turn = 0;
+
+      const llmClient = new UnifiedLlmClient({
+        mockResponder: (req: LlmChatRequest) => {
+          turn += 1;
+          capturedTurnMessages.push(req.messages.map((m) => ({ ...m })));
+
+          // Verify real-time ledger debit occurred immediately after prior turns!
+          if (turn === 2) {
+            assert.equal(ledger.getSpentUsd(), 0.01);
+          } else if (turn === 3) {
+            assert.equal(ledger.getSpentUsd(), 0.02);
+          } else if (turn === 4) {
+            assert.equal(ledger.getSpentUsd(), 0.03);
+          }
+
+          if (turn === 1) {
+            return makeLlmResponse({
+              costUsd: 0.01,
+              toolCalls: [{ id: 'c1', name: 'read_file', arguments: { path: 'inputs/large.txt' } }],
+            });
+          }
+          if (turn === 2) {
+            return makeLlmResponse({
+              costUsd: 0.01,
+              toolCalls: [
+                {
+                  id: 'c2',
+                  name: 'write_file',
+                  arguments: { path: 'out/result.txt', content: hugeWrittenCode },
+                },
+              ],
+            });
+          }
+          if (turn === 3) {
+            return makeLlmResponse({
+              costUsd: 0.01,
+              toolCalls: [{ id: 'c3', name: 'list_dir', arguments: { path: 'out' } }],
+            });
+          }
+          if (turn === 4) {
+            return makeLlmResponse({
+              costUsd: 0.01,
+              toolCalls: [{ id: 'c4', name: 'list_dir', arguments: { path: 'inputs' } }],
+            });
+          }
+          return makeLlmResponse({
+            costUsd: 0.005,
+            content: JSON.stringify({ status: 'SUBMITTED', summary: 'Compacted execution done.' }),
+          });
+        },
+      });
+
+      const adapter = new ApiWorkerAdapter({
+        llmClient,
+        models: {
+          'tier-1': createMockProfile(),
+          'tier-2': createMockProfile({ model: 'mock-tier-2' }),
+        },
+        ledger,
+      });
+
+      const { ctx } = createContext({
+        rootDir: tempDir,
+        ledger,
+      });
+
+      const receipt = await adapter.execute(ctx);
+      assert.equal(receipt.status, 'SUBMITTED');
+      assert.equal(ledger.getSpentUsd(), 0.045);
+
+      // 1. User prompt strips scheduler-only fields (runId, estimatedTokens, budget, readOnly).
+      const turn1User = capturedTurnMessages[0]?.find((m) => m.role === 'user')?.content ?? '';
+      assert.equal(turn1User.includes('"estimatedTokens"'), false);
+      assert.equal(turn1User.includes('"maxRepeatedErrors"'), false);
+      assert.equal(turn1User.includes('"readOnly"'), false);
+
+      // 2. By turn 5 (after turn 1 & turn 2 are > 2 turns old):
+      //    - Turn 1 read_file output must be folded to a 1-line summary (NOT 4KB raw lines).
+      //    - Turn 2 write_file content argument must be dehydrated (NOT 6KB raw 'AAAA...').
+      const turn5Messages = capturedTurnMessages[4] ?? [];
+      const turn1ToolMsg = turn5Messages.find((m) => m.role === 'tool' && m.toolCallId === 'c1');
+      assert.ok(turn1ToolMsg !== undefined);
+      assert.ok(turn1ToolMsg.content.length < 300, `Expected folded turn 1 read_file, got ${turn1ToolMsg.content.length} chars`);
+      assert.match(turn1ToolMsg.content, /folded/iu);
+
+      const turn2AssistantMsg = turn5Messages.find(
+        (m): m is Extract<LlmChatRequest['messages'][number], { readonly role: 'assistant' }> =>
+          m.role === 'assistant' && m.toolCalls?.some((tc) => tc.id === 'c2') === true,
+      );
+      assert.ok(turn2AssistantMsg !== undefined);
+      const serializedTurn2Args = JSON.stringify(turn2AssistantMsg.toolCalls?.[0]?.arguments ?? {});
+      assert.ok(
+        serializedTurn2Args.length < 400,
+        `Expected dehydrated write_file content arg, got ${serializedTurn2Args.length} chars`,
+      );
+      assert.match(serializedTurn2Args, /dehydrated/iu);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

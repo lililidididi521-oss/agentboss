@@ -77,6 +77,13 @@ export const LlmToolCallSchema = z.strictObject({
 });
 export type LlmToolCall = z.infer<typeof LlmToolCallSchema>;
 
+export const LlmImageAttachmentSchema = z.strictObject({
+  mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
+  base64Data: z.string().min(1),
+  label: z.string().max(200).optional(),
+});
+export type LlmImageAttachment = z.infer<typeof LlmImageAttachmentSchema>;
+
 export const LlmSystemMessageSchema = z.strictObject({
   role: z.literal('system'),
   content: z.string(),
@@ -85,6 +92,7 @@ export const LlmSystemMessageSchema = z.strictObject({
 export const LlmUserMessageSchema = z.strictObject({
   role: z.literal('user'),
   content: z.string(),
+  images: z.array(LlmImageAttachmentSchema).optional(),
 });
 
 export const LlmAssistantMessageSchema = z.strictObject({
@@ -146,6 +154,7 @@ export const LlmChatRequestParamsSchema = z.strictObject({
   maxOutputTokens: z.number().int().min(1).max(128_000).optional(),
   timeoutMs: z.number().int().min(10).max(600_000).optional(),
   jsonMode: z.boolean().optional(),
+  promptCaching: z.boolean().optional(),
   headers: z.record(z.string().min(1), z.string()).optional(),
 });
 
@@ -158,6 +167,7 @@ export interface LlmChatRequest {
   readonly maxOutputTokens?: number;
   readonly timeoutMs?: number;
   readonly jsonMode?: boolean;
+  readonly promptCaching?: boolean;
   readonly abortSignal?: AbortSignal;
   readonly headers?: Readonly<Record<string, string>>;
 }
@@ -268,6 +278,8 @@ const AnthropicContentBlockSchema = z.discriminatedUnion('type', [
 const AnthropicUsageSchema = z.object({
   input_tokens: z.number().int().min(0),
   output_tokens: z.number().int().min(0),
+  cache_creation_input_tokens: z.number().int().min(0).optional(),
+  cache_read_input_tokens: z.number().int().min(0).optional(),
 });
 
 const AnthropicMessageResponseSchema = z.object({
@@ -643,6 +655,18 @@ function buildOpenAiPayload(
       case 'system':
         return { role: 'system', content: msg.content };
       case 'user':
+        if (msg.images !== undefined && msg.images.length > 0) {
+          return {
+            role: 'user',
+            content: [
+              { type: 'text', text: msg.content },
+              ...msg.images.map((image) => ({
+                type: 'image_url',
+                image_url: { url: `data:${image.mimeType};base64,${image.base64Data}` },
+              })),
+            ],
+          };
+        }
         return { role: 'user', content: msg.content };
       case 'assistant': {
         if (msg.toolCalls !== undefined && msg.toolCalls.length > 0) {
@@ -707,24 +731,58 @@ function buildOpenAiPayload(
   return payload;
 }
 
+interface AnthropicCacheControl {
+  readonly type: 'ephemeral';
+}
+
 type AnthropicWireBlock =
-  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'text'; readonly text: string; cache_control?: AnthropicCacheControl }
+  | {
+      readonly type: 'image';
+      readonly source: {
+        readonly type: 'base64';
+        readonly media_type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+        readonly data: string;
+      };
+      cache_control?: AnthropicCacheControl;
+    }
   | {
       readonly type: 'tool_use';
       readonly id: string;
       readonly name: string;
       readonly input: JsonObject;
+      cache_control?: AnthropicCacheControl;
     }
   | {
       readonly type: 'tool_result';
       readonly tool_use_id: string;
       readonly content: string;
       readonly is_error?: boolean;
+      cache_control?: AnthropicCacheControl;
     };
 
 interface AnthropicWireMessage {
   readonly role: 'user' | 'assistant';
   content: string | AnthropicWireBlock[];
+}
+
+function attachCacheControlToMessage(msg: AnthropicWireMessage): void {
+  if (typeof msg.content === 'string') {
+    if (msg.content.length > 0) {
+      msg.content = [
+        {
+          type: 'text',
+          text: msg.content,
+          cache_control: { type: 'ephemeral' },
+        },
+      ];
+    }
+    return;
+  }
+  const lastBlock = msg.content[msg.content.length - 1];
+  if (lastBlock !== undefined) {
+    lastBlock.cache_control = { type: 'ephemeral' };
+  }
 }
 
 function appendAnthropicBlock(
@@ -748,10 +806,12 @@ function buildAnthropicPayload(
     readonly toolChoice?: LlmToolChoice;
     readonly temperature?: number;
     readonly maxOutputTokens?: number;
+    readonly promptCaching?: boolean;
   },
 ): Record<string, unknown> {
   const systemParts: string[] = [];
   const wireMessages: AnthropicWireMessage[] = [];
+  const enableCache = options.promptCaching === true;
 
   for (const msg of messages) {
     switch (msg.role) {
@@ -763,8 +823,27 @@ function buildAnthropicPayload(
       }
       case 'user': {
         const previous = wireMessages[wireMessages.length - 1];
+        const imageBlocks: AnthropicWireBlock[] =
+          msg.images !== undefined && msg.images.length > 0
+            ? msg.images.map((image) => ({
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: image.mimeType,
+                  data: image.base64Data,
+                },
+              }))
+            : [];
         if (previous !== undefined && previous.role === 'user') {
           appendAnthropicBlock(previous, { type: 'text', text: msg.content });
+          for (const imgBlock of imageBlocks) {
+            appendAnthropicBlock(previous, imgBlock);
+          }
+        } else if (imageBlocks.length > 0) {
+          wireMessages.push({
+            role: 'user',
+            content: [{ type: 'text', text: msg.content }, ...imageBlocks],
+          });
         } else {
           wireMessages.push({ role: 'user', content: msg.content });
         }
@@ -815,20 +894,47 @@ function buildAnthropicPayload(
     }
   }
 
+  if (enableCache && wireMessages.length >= 2) {
+    const penultimate = wireMessages[wireMessages.length - 2];
+    if (penultimate !== undefined) {
+      attachCacheControlToMessage(penultimate);
+    }
+  }
+
+  const systemField =
+    systemParts.length === 0
+      ? undefined
+      : enableCache
+        ? [
+            {
+              type: 'text',
+              text: systemParts.join('\n\n'),
+              cache_control: { type: 'ephemeral' },
+            },
+          ]
+        : systemParts.join('\n\n');
+
   const payload: Record<string, unknown> = {
     model: profile.model,
     max_tokens: options.maxOutputTokens ?? profile.maxOutputTokens,
     temperature: options.temperature ?? profile.temperature,
-    ...(systemParts.length > 0 ? { system: systemParts.join('\n\n') } : {}),
+    ...(systemField !== undefined ? { system: systemField } : {}),
     messages: wireMessages,
   };
 
   if (options.tools !== undefined && options.tools.length > 0) {
-    payload['tools'] = options.tools.map((tool) => ({
+    const wireTools: Array<Record<string, unknown>> = options.tools.map((tool) => ({
       name: tool.name,
       description: tool.description,
       input_schema: tool.inputSchema,
     }));
+    if (enableCache && wireTools.length > 0) {
+      const lastTool = wireTools[wireTools.length - 1];
+      if (lastTool !== undefined) {
+        lastTool['cache_control'] = { type: 'ephemeral' };
+      }
+    }
+    payload['tools'] = wireTools;
 
     if (options.toolChoice !== undefined) {
       if (options.toolChoice === 'auto') {
@@ -1214,6 +1320,7 @@ export class UnifiedLlmClient implements LlmClient {
       ...(validated.maxOutputTokens !== undefined
         ? { maxOutputTokens: validated.maxOutputTokens }
         : {}),
+      ...(validated.promptCaching !== undefined ? { promptCaching: validated.promptCaching } : {}),
     });
 
     const { parsedJson, durationMs } = await this.postJson({
@@ -1254,15 +1361,42 @@ export class UnifiedLlmClient implements LlmClient {
       }
     }
 
-    const inputTokens = data.usage.input_tokens;
+    const baseInputTokens = data.usage.input_tokens;
+    const cacheCreationTokens = data.usage.cache_creation_input_tokens ?? 0;
+    const cacheReadTokens = data.usage.cache_read_input_tokens ?? 0;
+    const inputTokens = baseInputTokens + cacheCreationTokens + cacheReadTokens;
     const outputTokens = data.usage.output_tokens;
     const totalTokens = inputTokens + outputTokens;
-    const costUsd = calculateTokenCostUsd(
-      inputTokens,
-      outputTokens,
-      profile.inputPricePer1MTokens,
-      profile.outputPricePer1MTokens,
-    );
+
+    let costUsd: number;
+    if (cacheCreationTokens > 0 || cacheReadTokens > 0) {
+      const baseCost = calculateTokenCostUsd(
+        baseInputTokens,
+        outputTokens,
+        profile.inputPricePer1MTokens,
+        profile.outputPricePer1MTokens,
+      );
+      const cacheCreateCost = calculateTokenCostUsd(
+        cacheCreationTokens,
+        0,
+        profile.inputPricePer1MTokens * 1.25,
+        0,
+      );
+      const cacheReadCost = calculateTokenCostUsd(
+        cacheReadTokens,
+        0,
+        profile.inputPricePer1MTokens * 0.1,
+        0,
+      );
+      costUsd = Math.round((baseCost + cacheCreateCost + cacheReadCost) * 1e9) / 1e9;
+    } else {
+      costUsd = calculateTokenCostUsd(
+        inputTokens,
+        outputTokens,
+        profile.inputPricePer1MTokens,
+        profile.outputPricePer1MTokens,
+      );
+    }
 
     return {
       provider: 'anthropic',

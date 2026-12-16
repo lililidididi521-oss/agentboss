@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -24,6 +26,7 @@ import {
   buildCliTaskPrompt,
   computeBufferSha256,
   isProcessAlive,
+  resolveWindowsCmdShim,
   sliceTaskPacket,
   type CliPresetInput,
   type SkillPackSpec,
@@ -155,7 +158,7 @@ describe('Milestone 12: CliWorkerAdapter presets, invocation building & healthCh
     assert.deepEqual(BUILT_IN_CLI_PRESETS.claude.args, [
       '--print',
       '--output-format',
-      'text',
+      'json',
       '--permission-mode',
       'bypassPermissions',
     ]);
@@ -189,7 +192,7 @@ describe('Milestone 12: CliWorkerAdapter presets, invocation building & healthCh
     assert.deepEqual(claudeInvocation.args.slice(0, 5), [
       '--print',
       '--output-format',
-      'text',
+      'json',
       '--permission-mode',
       'bypassPermissions',
     ]);
@@ -489,7 +492,8 @@ describe('Milestone 12: CliWorkerAdapter real subprocess execution & log isolati
 describe('Milestone 12: CliWorkerAdapter watchdog enforcement (prompt hang, timeout, non-zero, abort)', () => {
   it('immediately kills interactive prompt hangs and their child process tree', async () => {
     const tempDir = createTempDir('interactive-prompt');
-    const grandchildPidFile = path.join(tempDir, 'grandchild.pid');
+    const pidTrackDir = createTempDir('interactive-prompt-pid');
+    const grandchildPidFile = path.join(pidTrackDir, 'grandchild.pid');
     try {
       const promptHangScript = [
         'const fs = require("node:fs");',
@@ -542,12 +546,14 @@ describe('Milestone 12: CliWorkerAdapter watchdog enforcement (prompt hang, time
       assert.ok(diskLog.includes('INTERACTIVE_PROMPT'));
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+      rmSync(pidTrackDir, { recursive: true, force: true });
     }
   });
 
   it('kills runaway subprocess trees on hard timeout even when continuously emitting output', async () => {
     const tempDir = createTempDir('hard-timeout');
-    const grandchildPidFile = path.join(tempDir, 'runaway-grandchild.pid');
+    const pidTrackDir = createTempDir('hard-timeout-pid');
+    const grandchildPidFile = path.join(pidTrackDir, 'runaway-grandchild.pid');
     try {
       const spamScript = [
         'const fs = require("node:fs");',
@@ -591,6 +597,7 @@ describe('Milestone 12: CliWorkerAdapter watchdog enforcement (prompt hang, time
       assert.ok(diskLog.includes('HARD_TIMEOUT'));
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
+      rmSync(pidTrackDir, { recursive: true, force: true });
     }
   });
 
@@ -765,6 +772,340 @@ describe('Milestone 12: CliWorkerAdapter watchdog enforcement (prompt hang, time
       const health = await registry.healthCheckAll();
       assert.equal(health['cli']?.ok, true);
       assert.equal(health['mock']?.ok, true);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Audit Hardening #2: CLI JSON usage extraction & conservative fallback accounting', () => {
+  it('extracts real usage/cost from Claude Code JSON output and estimates conservative non-zero cost for plain-text CLI output', async () => {
+    const tempDir = createTempDir('cli-usage-accounting');
+    try {
+      const claudeJsonScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        'fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "claude json done\\n", "utf8");',
+        'process.stdout.write(JSON.stringify({',
+        '  type: "result",',
+        '  subtype: "success",',
+        '  is_error: false,',
+        '  result: "Implemented output cleanly.",',
+        '  total_cost_usd: 0.0425,',
+        '  usage: { input_tokens: 2400, output_tokens: 650 },',
+        '  model: "claude-sonnet-4-20250514"',
+        '}) + "\\n");',
+      ].join('\n');
+
+      const plainTextScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        'fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "plain text done\\n", "utf8");',
+        'process.stdout.write("Finished updating out/result.txt successfully.\\n");',
+      ].join('\n');
+
+      const adapter = new CliWorkerAdapter({
+        defaultPreset: 'mock-claude-json',
+        presets: {
+          'mock-claude-json': {
+            command: process.execPath,
+            args: ['-e', claudeJsonScript],
+          },
+          'mock-plain': {
+            command: process.execPath,
+            args: ['-e', plainTextScript],
+          },
+        },
+      });
+
+      const ctxJson = createExecutionContext({
+        projectRoot: tempDir,
+        cliPreset: 'mock-claude-json',
+      });
+      const jsonReceipt = await adapter.execute(ctxJson);
+      assert.equal(jsonReceipt.status, 'SUBMITTED');
+      assert.equal(jsonReceipt.metrics.inputTokens, 2_400);
+      assert.equal(jsonReceipt.metrics.outputTokens, 650);
+      assert.equal(jsonReceipt.metrics.costUsd, 0.0425);
+      assert.equal(jsonReceipt.modelUsed, 'claude-sonnet-4-20250514');
+
+      const ctxPlain = createExecutionContext({
+        projectRoot: tempDir,
+        cliPreset: 'mock-plain',
+      });
+      const plainReceipt = await adapter.execute(ctxPlain);
+      assert.equal(plainReceipt.status, 'SUBMITTED');
+      assert.ok(plainReceipt.metrics.inputTokens > 0, 'Plain CLI must estimate non-zero inputTokens');
+      assert.ok(plainReceipt.metrics.outputTokens > 0, 'Plain CLI must estimate non-zero outputTokens');
+      assert.ok(plainReceipt.metrics.costUsd > 0, 'Plain CLI must estimate conservative non-zero costUsd');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Audit Hardening #3/#4/#5: catches out-of-scope CLI writes, resolves Windows .cmd shims, supports stdin/file prompts & enforces no-shell SkillPack restrictions', async () => {
+    const tempDir = createTempDir('cli-hardening-4');
+    try {
+      const rogueCliScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        'fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "in scope\\n", "utf8");',
+        'fs.writeFileSync(path.join(process.cwd(), "rogue.txt"), "out of scope!\\n", "utf8");',
+      ].join('\n');
+
+      const stdinCliScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'let data = "";',
+        'process.stdin.setEncoding("utf8");',
+        'process.stdin.on("data", (c) => { data += c; });',
+        'process.stdin.on("end", () => {',
+        '  fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        '  fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "stdin-len=" + data.length + " hasTask=" + data.includes("task-cli-01"), "utf8");',
+        '});',
+      ].join('\n');
+
+      const fileCliScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'const promptFile = process.argv[process.argv.length - 1];',
+        'const content = fs.readFileSync(promptFile, "utf8");',
+        'fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        'fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "file-ok=" + content.includes("task-cli-01"), "utf8");',
+      ].join('\n');
+
+      const adapter = new CliWorkerAdapter({
+        defaultPreset: 'rogue',
+        presets: {
+          rogue: { command: process.execPath, args: ['-e', rogueCliScript] },
+          'stdin-mode': {
+            command: process.execPath,
+            args: ['-e', stdinCliScript],
+            promptArgMode: 'stdin',
+          },
+          'file-mode': {
+            command: process.execPath,
+            args: ['-e', fileCliScript, '{{promptFile}}'],
+            promptArgMode: 'file',
+          },
+        },
+      });
+
+      const rogueReceipt = await adapter.execute(
+        createExecutionContext({ projectRoot: tempDir, cliPreset: 'rogue' }),
+      );
+      assert.equal(rogueReceipt.status, 'FAILED');
+      assert.match(rogueReceipt.summary, /WRITE_SCOPE_VIOLATION/u);
+      assert.equal(existsSync(path.join(tempDir, 'rogue.txt')), false, 'Rogue created file must be cleaned up');
+
+      const stdinReceipt = await adapter.execute(
+        createExecutionContext({ projectRoot: tempDir, cliPreset: 'stdin-mode' }),
+      );
+      assert.equal(stdinReceipt.status, 'SUBMITTED');
+      assert.match(readFileSync(path.join(tempDir, 'out', 'result.txt'), 'utf8'), /hasTask=true/u);
+
+      const fileCtx = createExecutionContext({ projectRoot: tempDir, cliPreset: 'file-mode' });
+      const fileReceipt = await adapter.execute(fileCtx);
+      assert.equal(fileReceipt.status, 'SUBMITTED');
+      assert.equal(readFileSync(path.join(tempDir, 'out', 'result.txt'), 'utf8'), 'file-ok=true');
+      const leakedPromptFile = path.join(
+        fileCtx.blackboard.logsDir,
+        `${fileCtx.packet.taskId}.attempt-${fileCtx.packet.attempt}.prompt.txt`,
+      );
+      assert.equal(existsSync(leakedPromptFile), false, 'Temp prompt file must be cleaned up in finally');
+
+      // Permission escalation guard blocks unrestricted CLI presets when SkillPack omits run_command.
+      const restrictedSkillPack = createSkillPack({
+        id: 'deep-research',
+        allowedTools: ['read_file', 'write_file', 'web_search'],
+      });
+      const blockedReceipt = await adapter.execute(
+        createExecutionContext({
+          projectRoot: tempDir,
+          cliPreset: 'codex',
+          skillPack: restrictedSkillPack,
+        }),
+      );
+      assert.equal(blockedReceipt.status, 'FAILED');
+      assert.match(blockedReceipt.summary, /PERMISSION_ESCALATION_BLOCKED/u);
+
+      // Claude preset maps SkillPack allowedTools to --disallowedTools automatically.
+      const claudeRestricted = buildCliInvocation({
+        presetName: 'claude',
+        preset: BUILT_IN_CLI_PRESETS.claude,
+        packet: createPacket(),
+        skillPack: restrictedSkillPack,
+        workingDir: tempDir,
+        projectRoot: tempDir,
+      });
+      const disallowedIdx = claudeRestricted.args.indexOf('--disallowedTools');
+      assert.ok(disallowedIdx >= 0, 'Expected --disallowedTools flag for restricted Claude invocation');
+      assert.match(claudeRestricted.args[disallowedIdx + 1] ?? '', /Bash/u);
+
+      // Windows .cmd npm shim resolution bypasses cmd.exe directly to process.execPath + script.
+      const fakeBinDir = path.join(tempDir, 'fake-npm-bin');
+      const fakeEntryDir = path.join(fakeBinDir, 'node_modules', 'demo-cli');
+      mkdirSync(fakeEntryDir, { recursive: true });
+      const fakeEntryJs = path.join(fakeEntryDir, 'cli.js');
+      writeFileSync(fakeEntryJs, 'console.log("ok");\n', 'utf8');
+      const fakeCmdShim = path.join(fakeBinDir, 'demo-cli.cmd');
+      writeFileSync(
+        fakeCmdShim,
+        `@ECHO off\r\n"%dp0%\\node.exe"  "%dp0%\\node_modules\\demo-cli\\cli.js" %*\r\n`,
+        'utf8',
+      );
+      const resolvedShim = resolveWindowsCmdShim(fakeCmdShim);
+      assert.equal(resolvedShim.resolvedFromShim, true);
+      assert.equal(resolvedShim.command, process.execPath);
+      assert.deepEqual(resolvedShim.prefixArgs, [fakeEntryJs]);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers Windows PATHEXT .cmd over extensionless POSIX shim, unwraps native .exe targets, and parses Claude modelUsage', async () => {
+    const tempDir = createTempDir('cli-win-exe-shim');
+    try {
+      const fakeBinDir = path.join(tempDir, 'npm-bin');
+      const fakeExeDir = path.join(fakeBinDir, 'node_modules', '@vendor', 'agent', 'bin');
+      mkdirSync(fakeExeDir, { recursive: true });
+      const fakeExePath = path.join(fakeExeDir, 'agent.exe');
+      writeFileSync(fakeExePath, 'MZ-fake-exe-stub', 'utf8');
+
+      // Extensionless POSIX sh wrapper sitting next to .cmd shim (exact npm global layout on Windows).
+      writeFileSync(path.join(fakeBinDir, 'myagent'), '#!/bin/sh\nexec myagent "$@"\n', 'utf8');
+      writeFileSync(
+        path.join(fakeBinDir, 'myagent.cmd'),
+        `@ECHO off\r\n"%dp0%\\node_modules\\@vendor\\agent\\bin\\agent.exe"   %*\r\n`,
+        'utf8',
+      );
+
+      if (process.platform === 'win32') {
+        const resolved = resolveWindowsCmdShim('myagent', {
+          PATH: fakeBinDir,
+          PATHEXT: '.COM;.EXE;.BAT;.CMD',
+        });
+        assert.equal(resolved.resolvedFromShim, true);
+        assert.equal(resolved.command, fakeExePath);
+        assert.deepEqual(resolved.prefixArgs, []);
+      }
+
+      // Direct .cmd path unwraps .exe cleanly on every platform.
+      const resolvedDirect = resolveWindowsCmdShim(path.join(fakeBinDir, 'myagent.cmd'));
+      assert.equal(resolvedDirect.resolvedFromShim, true);
+      assert.equal(resolvedDirect.command, fakeExePath);
+      assert.deepEqual(resolvedDirect.prefixArgs, []);
+
+      // Claude Code JSON envelope with modelUsage (without top-level `model`) extracts modelUsed cleanly.
+      const modelUsageScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        'fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "ok\\n", "utf8");',
+        'process.stdout.write(JSON.stringify({',
+        '  type: "result",',
+        '  subtype: "success",',
+        '  is_error: false,',
+        '  result: "Done.",',
+        '  total_cost_usd: 0.0085,',
+        '  usage: { input_tokens: 900, output_tokens: 210, cache_read_input_tokens: 300 },',
+        '  modelUsage: { "claude-haiku-4-5-20251001": { inputTokens: 900, outputTokens: 210 } }',
+        '}) + "\\n");',
+      ].join('\n');
+
+      const adapter = new CliWorkerAdapter({
+        defaultPreset: 'mock-claude-modelusage',
+        presets: {
+          'mock-claude-modelusage': {
+            command: process.execPath,
+            args: ['-e', modelUsageScript],
+          },
+        },
+      });
+      const receipt = await adapter.execute(
+        createExecutionContext({ projectRoot: tempDir, cliPreset: 'mock-claude-modelusage' }),
+      );
+      assert.equal(receipt.status, 'SUBMITTED');
+      assert.equal(receipt.modelUsed, 'claude-haiku-4-5-20251001');
+      assert.equal(receipt.metrics.inputTokens, 1_200);
+      assert.equal(receipt.metrics.outputTokens, 210);
+      assert.equal(receipt.metrics.costUsd, 0.0085);
+
+      // Claude invocation injects --model when explicit model override is supplied.
+      const withModel = buildCliInvocation({
+        presetName: 'claude',
+        preset: BUILT_IN_CLI_PRESETS.claude,
+        packet: createPacket({ tier: 'tier-1' }),
+        skillPack: createSkillPack(),
+        workingDir: tempDir,
+        projectRoot: tempDir,
+        model: 'haiku',
+      });
+      const modelIdx = withModel.args.indexOf('--model');
+      assert.ok(modelIdx >= 0, 'Expected --model flag for claude preset');
+      assert.equal(withModel.args[modelIdx + 1], 'haiku');
+
+      // Built-in agy preset supports --model, --sandbox on no-shell SkillPacks, and agy JSON usage parsing.
+      assert.equal(BUILT_IN_CLI_PRESETS.agy.command, 'agy');
+      const agyRestricted = buildCliInvocation({
+        presetName: 'agy',
+        preset: BUILT_IN_CLI_PRESETS.agy,
+        packet: createPacket({ tier: 'tier-1' }),
+        skillPack: createSkillPack({
+          id: 'deep-research',
+          allowedTools: ['read_file', 'write_file', 'web_search'],
+        }),
+        workingDir: tempDir,
+        projectRoot: tempDir,
+        model: 'gemini-4-carbon-low',
+      });
+      assert.ok(agyRestricted.args.includes('--sandbox'), 'Expected --sandbox for agy on no-shell SkillPack');
+      assert.equal(agyRestricted.args[agyRestricted.args.indexOf('--model') + 1], 'gemini-4-carbon-low');
+      assert.ok(agyRestricted.args.includes('--print'));
+
+      const agyJsonScript = [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        'fs.mkdirSync(path.join(process.cwd(), "out"), { recursive: true });',
+        'fs.writeFileSync(path.join(process.cwd(), "out", "result.txt"), "agy done\\n", "utf8");',
+        'process.stdout.write(JSON.stringify({',
+        '  conversation_id: "conv-123",',
+        '  status: "SUCCESS",',
+        '  response: "{\\"status\\":\\"SUBMITTED\\",\\"summary\\":\\"Agy wrote out/result.txt cleanly.\\"}",',
+        '  duration_seconds: 2.4,',
+        '  num_turns: 2,',
+        '  usage: { input_tokens: 4200, output_tokens: 310, thinking_tokens: 40, cache_read_tokens: 0, total_tokens: 4550 }',
+        '}) + "\\n");',
+      ].join('\n');
+
+      const agyAdapter = new CliWorkerAdapter({
+        defaultPreset: 'agy',
+        presets: {
+          agy: {
+            command: process.execPath,
+            args: ['-e', agyJsonScript, '--'],
+            promptArgMode: 'arg',
+          },
+        },
+      });
+      const agyReceipt = await agyAdapter.execute(
+        createExecutionContext({
+          projectRoot: tempDir,
+          cliPreset: 'agy',
+          skillPack: createSkillPack({
+            id: 'deep-research',
+            allowedTools: ['read_file', 'write_file', 'web_search'],
+          }),
+        }),
+      );
+      assert.equal(agyReceipt.status, 'SUBMITTED');
+      assert.equal(agyReceipt.metrics.inputTokens, 4_200);
+      assert.equal(agyReceipt.metrics.outputTokens, 350);
+      assert.equal(agyReceipt.metrics.toolCalls, 2);
+      assert.match(agyReceipt.summary, /Agy wrote out\/result\.txt/u);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

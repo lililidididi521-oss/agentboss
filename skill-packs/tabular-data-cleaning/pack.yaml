@@ -11,7 +11,13 @@ allowedTools:
   - list_dir
   - run_command
 mcpServers: []
-scriptChecks: []
+scriptChecks:
+  - type: csv_schema
+    target: '@format:csv'
+    minRows: 1
+    allowEmptyCells: false
+  - type: json_valid
+    target: '@format:json'
 blindQaChecklist:
   - Cleaning methodology and filtering rules are explicitly stated and strictly consistent with output CSV/JSON rows.
   - Summary metrics (row counts, dropped counts, totals, averages, group aggregates) reconcile exactly with the cleaned dataset.

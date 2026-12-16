@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -94,7 +94,19 @@ function buildDefaultContentForOutput(packet: TaskPacket, output: ExpectedOutput
     case 'csv':
       return `task_id,attempt,item,status\n${packet.taskId},${packet.attempt},item-1,ok\n`;
     case 'markdown':
-      return `# ${packet.taskId}\n\nGoal: ${packet.goal}\n\nAttempt: ${packet.attempt}\n`;
+      return [
+        `# ${packet.taskId}`,
+        '',
+        '## Summary',
+        `Goal: ${packet.goal}`,
+        `Attempt: ${packet.attempt}`,
+        `Skill Pack: ${packet.skillPack}`,
+        '',
+        '## Deliverables',
+        `- Output path: ${output.path}`,
+        `- Acceptance criteria count: ${packet.acceptanceCriteria.length}`,
+        '',
+      ].join('\n');
     case 'code':
       return `export const taskResult = {\n  taskId: ${JSON.stringify(packet.taskId)},\n  attempt: ${packet.attempt},\n};\n`;
     case 'text':
@@ -245,7 +257,10 @@ export class MockWorkerAdapter implements WorkerAdapter {
           outcome.autoGenerateExpectedOutputs !== false
         ) {
           for (const expected of packet.expectedOutputs) {
-            filesToWrite[expected.path] = buildDefaultContentForOutput(packet, expected);
+            const candidateAbs = path.resolve(ctx.workingDir, expected.path);
+            if (!existsSync(candidateAbs)) {
+              filesToWrite[expected.path] = buildDefaultContentForOutput(packet, expected);
+            }
           }
         }
 

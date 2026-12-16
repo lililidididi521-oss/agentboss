@@ -12,7 +12,16 @@ allowedTools:
   - list_dir
   - run_command
 mcpServers: []
-scriptChecks: []
+scriptChecks:
+  - type: regex_match
+    target: '@format:code'
+    pattern: '\b(?:TODO|FIXME|HACK)\b|\bnot\s+implemented\b'
+    flags: i
+    mustMatch: false
+  - type: regex_match
+    target: '@format:code'
+    pattern: '\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}'
+    mustMatch: false
 blindQaChecklist:
   - Diff and modified files contain zero TODO, FIXME, HACK, or placeholder stubs.
   - No empty function bodies, fake hardcoded return values, or silent empty catch blocks.

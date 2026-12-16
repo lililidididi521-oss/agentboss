@@ -476,6 +476,17 @@ describe('Milestone 2: BlindQaVerdict schema', () => {
       false,
     );
 
+    // Audit Hardening #1: PASS verdict with non-empty defects must be rejected.
+    assert.equal(
+      BlindQaVerdictSchema.safeParse({
+        verdict: 'PASS',
+        score: 85,
+        defects: ['Core logic missing'],
+        summary: 'Contradictory pass with defects.',
+      }).success,
+      false,
+    );
+
     assert.equal(
       BlindQaVerdictSchema.safeParse({
         verdict: 'PASS',

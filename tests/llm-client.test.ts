@@ -1249,3 +1249,183 @@ describe('Milestone 9: HTTP errors, timeout abort, external AbortSignal, mock pr
     assert.equal(record.runCircuitBreakReason, 'RUN_BUDGET_EXCEEDED');
   });
 });
+
+describe('Audit Hardening #2: Anthropic Prompt Caching & cached token billing', () => {
+  it('injects cache_control breakpoints on system, last tool, and penultimate message when promptCaching=true and prices cache read/write tokens accurately', async () => {
+    const server = await startMockHttpServer((_req, res) => {
+      res.statusCode = 200;
+      res.setHeader('content-type', 'application/json');
+      res.end(
+        JSON.stringify({
+          id: 'msg_cache_01',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-20250514',
+          content: [{ type: 'text', text: 'Cached response ok.' }],
+          stop_reason: 'end_turn',
+          usage: {
+            input_tokens: 1_000,
+            cache_creation_input_tokens: 2_000,
+            cache_read_input_tokens: 10_000,
+            output_tokens: 200,
+          },
+        }),
+      );
+    });
+
+    try {
+      const profile: ModelProfile = {
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-20250514',
+        baseUrl: server.baseUrl,
+        apiKey: 'sk-ant-cache-test',
+        inputPricePer1MTokens: 3.0,
+        outputPricePer1MTokens: 15.0,
+        temperature: 0.1,
+        maxOutputTokens: 1024,
+        timeoutMs: 10_000,
+      };
+      const client = new UnifiedLlmClient();
+      const response = await client.chat({
+        profile,
+        promptCaching: true,
+        messages: [
+          { role: 'system', content: 'System prompt cached.' },
+          { role: 'user', content: 'Turn 1 user prompt.' },
+          { role: 'assistant', content: 'Turn 1 assistant reply.' },
+          { role: 'user', content: 'Turn 2 follow-up.' },
+        ],
+        tools: [
+          {
+            name: 'read_file',
+            description: 'Read a file',
+            inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+          },
+        ],
+      });
+
+      const body = server.requests[0]?.jsonBody as Record<string, unknown>;
+      assert.ok(Array.isArray(body['system']), 'Expected system array with cache_control block');
+      const sysBlocks = body['system'] as Array<Record<string, unknown>>;
+      assert.deepEqual(sysBlocks[sysBlocks.length - 1]?.['cache_control'], { type: 'ephemeral' });
+
+      const toolsArr = body['tools'] as Array<Record<string, unknown>>;
+      assert.deepEqual(toolsArr[toolsArr.length - 1]?.['cache_control'], { type: 'ephemeral' });
+
+      const wireMsgs = body['messages'] as Array<{ role: string; content: unknown }>;
+      const penultimate = wireMsgs[wireMsgs.length - 2];
+      assert.ok(Array.isArray(penultimate?.content), 'Expected penultimate message content array with cache_control');
+      const penBlocks = penultimate.content as Array<Record<string, unknown>>;
+      assert.deepEqual(penBlocks[penBlocks.length - 1]?.['cache_control'], { type: 'ephemeral' });
+
+      // Pricing: 1000 * $3/1M ($0.003) + 2000 * $3.75/1M ($0.0075) + 10000 * $0.30/1M ($0.003) + 200 * $15/1M ($0.003) = $0.0165
+      assert.equal(response.usage.inputTokens, 13_000);
+      assert.equal(response.usage.outputTokens, 200);
+      assert.equal(response.usage.costUsd, 0.0165);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('Audit Hardening #5: serializes multimodal image attachments cleanly for both OpenAI and Anthropic', async () => {
+    const server = await startMockHttpServer((req, res) => {
+      if (req.url === '/v1/messages') {
+        sendJson(res, 200, {
+          id: 'msg_img',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-4-20250514',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'Chart verified.' }],
+          usage: { input_tokens: 100, output_tokens: 10 },
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        id: 'chatcmpl_img',
+        model: 'gpt-4o-mini',
+        choices: [
+          {
+            index: 0,
+            finish_reason: 'stop',
+            message: { role: 'assistant', content: 'Chart verified.' },
+          },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 },
+      });
+    });
+
+    try {
+      const client = new UnifiedLlmClient();
+      const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+      const openAiProfile: ModelProfile = {
+        provider: 'openai-compatible',
+        model: 'gpt-4o-mini',
+        baseUrl: `${server.baseUrl}/v1`,
+        apiKey: 'sk-test-openai',
+        inputPricePer1MTokens: 0.15,
+        outputPricePer1MTokens: 0.6,
+        temperature: 0,
+        maxOutputTokens: 256,
+        timeoutMs: 10_000,
+      };
+      await client.chat({
+        profile: openAiProfile,
+        messages: [
+          {
+            role: 'user',
+            content: 'Inspect this chart',
+            images: [{ mimeType: 'image/png', base64Data: tinyPngBase64, label: 'chart.png' }],
+          },
+        ],
+      });
+
+      const openAiBody = server.requests[0]?.jsonBody as {
+        messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+      };
+      assert.equal(openAiBody.messages[0]?.content[0]?.['type'], 'text');
+      assert.deepEqual(openAiBody.messages[0]?.content[1], {
+        type: 'image_url',
+        image_url: { url: `data:image/png;base64,${tinyPngBase64}` },
+      });
+
+      const anthropicProfile: ModelProfile = {
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-20250514',
+        baseUrl: server.baseUrl,
+        apiKey: 'sk-test-anthropic',
+        inputPricePer1MTokens: 3.0,
+        outputPricePer1MTokens: 15.0,
+        temperature: 0,
+        maxOutputTokens: 256,
+        timeoutMs: 10_000,
+      };
+      await client.chat({
+        profile: anthropicProfile,
+        messages: [
+          {
+            role: 'user',
+            content: 'Inspect this chart',
+            images: [{ mimeType: 'image/png', base64Data: tinyPngBase64, label: 'chart.png' }],
+          },
+        ],
+      });
+
+      const anthropicBody = server.requests[1]?.jsonBody as {
+        messages: Array<{ role: string; content: Array<Record<string, unknown>> }>;
+      };
+      assert.equal(anthropicBody.messages[0]?.content[0]?.['type'], 'text');
+      assert.deepEqual(anthropicBody.messages[0]?.content[1], {
+        type: 'image',
+        source: {
+          type: 'base64',
+          media_type: 'image/png',
+          data: tinyPngBase64,
+        },
+      });
+    } finally {
+      await server.close();
+    }
+  });
+});

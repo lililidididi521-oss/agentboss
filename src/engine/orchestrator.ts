@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -9,11 +9,13 @@ import {
 import {
   RunBlackboard,
   generateRunId,
+  resolveSafeRelativePath,
   type RunStateSnapshot,
   type RunStatus,
   type TaskRuntimeState,
 } from '../blackboard/workspace.js';
 import {
+  GitWorktreeError,
   GitWorktreeManager,
   isGitRepository,
   type GitWorktreeHandle,
@@ -21,6 +23,7 @@ import {
 } from '../concurrency/git-worktree.js';
 import {
   WriteScopeLockManager,
+  isPathInWriteScope,
   type WriteScopeLockLease,
 } from '../concurrency/write-scope-lock.js';
 import {
@@ -66,6 +69,7 @@ import {
   BlindQaVerifier,
 } from '../verifier/blind-qa.js';
 import { ScriptGateVerifier } from '../verifier/script-gate.js';
+import { McpConnectionPool } from '../workers/mcp-client.js';
 import {
   SkillPackSpecSchema,
   WorkerAdapterRegistry,
@@ -253,6 +257,7 @@ export interface RunPlanOptions {
   readonly resumeFromSnapshot?: boolean;
   readonly cliPreset?: string;
   readonly workingDir?: string;
+  readonly ledger?: BudgetLedger;
 }
 
 export interface OrchestratorRunResult {
@@ -319,11 +324,94 @@ function lookupSkillPack(source: SkillPackSource, skillPackId: string): SkillPac
   return SkillPackSpecSchema.parse(found);
 }
 
-function normalizeTaskBudget(defaultBudget: TaskBudget, node: DagTaskNode): TaskBudget {
+function normalizeTaskBudget(
+  defaultBudget: TaskBudget,
+  skillPack: SkillPackSpec,
+  node: DagTaskNode,
+): TaskBudget {
   return TaskBudgetSchema.parse({
     ...defaultBudget,
+    ...(skillPack.budgetOverride ?? {}),
     ...(node.budget ?? {}),
   });
+}
+
+function stageFileIntoSandbox(baseDir: string, sandboxDir: string, relPath: string): void {
+  let srcResolved: { readonly absolutePath: string; readonly relativePath: string };
+  let destResolved: { readonly absolutePath: string; readonly relativePath: string };
+  try {
+    srcResolved = resolveSafeRelativePath(baseDir, relPath);
+    destResolved = resolveSafeRelativePath(sandboxDir, relPath);
+  } catch {
+    return;
+  }
+  if (!existsSync(srcResolved.absolutePath)) {
+    return;
+  }
+  try {
+    if (!statSync(srcResolved.absolutePath).isFile()) {
+      return;
+    }
+    mkdirSync(path.dirname(destResolved.absolutePath), { recursive: true });
+    copyFileSync(srcResolved.absolutePath, destResolved.absolutePath);
+  } catch {
+    // Best-effort input staging; missing or unreadable optional paths are caught by worker/Gate 1.
+  }
+}
+
+function prepareTaskSandbox(params: {
+  readonly baseWorkingDir: string;
+  readonly sandboxDir: string;
+  readonly inputs: readonly TaskInputRef[];
+  readonly node: DagTaskNode;
+}): void {
+  if (existsSync(params.sandboxDir)) {
+    rmSync(params.sandboxDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+  mkdirSync(params.sandboxDir, { recursive: true });
+
+  for (const inputRef of params.inputs) {
+    stageFileIntoSandbox(params.baseWorkingDir, params.sandboxDir, inputRef.path);
+  }
+
+  // Stage any relative helper scripts referenced by task-node Gate 1 command checks (e.g., scripts/verify.mjs).
+  for (const rule of params.node.scriptChecks ?? []) {
+    if (rule.type === 'command') {
+      for (const arg of rule.args ?? []) {
+        if (!arg.startsWith('-') && !path.isAbsolute(arg)) {
+          stageFileIntoSandbox(params.baseWorkingDir, params.sandboxDir, arg);
+        }
+      }
+    }
+  }
+}
+
+function promoteSandboxOutputs(params: {
+  readonly sandboxDir: string;
+  readonly baseWorkingDir: string;
+  readonly expectedOutputs: readonly DagTaskNode['expectedOutputs'][number][];
+  readonly receiptArtifacts: readonly ArtifactRecord[];
+  readonly writeScope: readonly string[];
+}): void {
+  const candidatePaths = new Set<string>();
+  for (const expected of params.expectedOutputs) {
+    candidatePaths.add(expected.path);
+  }
+  for (const artifact of params.receiptArtifacts) {
+    if (isPathInWriteScope(artifact.path, params.writeScope)) {
+      candidatePaths.add(artifact.path);
+    }
+  }
+
+  for (const relPath of candidatePaths) {
+    const src = resolveSafeRelativePath(params.sandboxDir, relPath);
+    if (!existsSync(src.absolutePath) || !statSync(src.absolutePath).isFile()) {
+      continue;
+    }
+    const dest = resolveSafeRelativePath(params.baseWorkingDir, src.relativePath);
+    mkdirSync(path.dirname(dest.absolutePath), { recursive: true });
+    copyFileSync(src.absolutePath, dest.absolutePath);
+  }
 }
 
 function toTaskRuntimeSnapshot(runtime: InternalTaskRuntime): TaskRuntimeState {
@@ -508,12 +596,16 @@ export class DeterministicOrchestrator {
     const createdAt = existingSnapshot?.createdAt ?? new Date().toISOString();
 
     const ledger =
-      existingSnapshot?.budget !== undefined
-        ? BudgetLedger.fromSnapshot(existingSnapshot.budget)
-        : BudgetLedger.fromConfig(runId, this.config, maxTotalUsd);
+      options.ledger !== undefined
+        ? options.ledger
+        : existingSnapshot?.budget !== undefined
+          ? BudgetLedger.fromSnapshot(existingSnapshot.budget)
+          : BudgetLedger.fromConfig(runId, this.config, maxTotalUsd);
 
     // Tier-0 0-Token deterministic accounting entry.
     ledger.recordDeterministicOp('orchestrator-start');
+
+    const mcpPool = new McpConnectionPool();
 
     // Pre-validate skill packs, adapters, and initialize per-task runtime state.
     const runtimes = new Map<string, InternalTaskRuntime>();
@@ -538,7 +630,11 @@ export class DeterministicOrchestrator {
         );
       }
 
-      const taskBudget = normalizeTaskBudget(this.config.budget.defaultTaskBudget, node);
+      const taskBudget = normalizeTaskBudget(
+        this.config.budget.defaultTaskBudget,
+        skillPack,
+        node,
+      );
       ledger.registerTaskBudget(node.id, taskBudget);
 
       const savedTask = existingSnapshot?.tasks[node.id];
@@ -596,6 +692,7 @@ export class DeterministicOrchestrator {
     let gitRepoAvailable = false;
     let worktreeManager: GitWorktreeManager | undefined;
 
+    let staleWorktreesRecovered = false;
     const ensureWorktreeManager = async (): Promise<GitWorktreeManager | undefined> => {
       if (!gitRepoChecked) {
         gitRepoChecked = true;
@@ -610,6 +707,10 @@ export class DeterministicOrchestrator {
           runId,
           stateDir: this.config.runtime.stateDir,
         });
+        if (resumed && !staleWorktreesRecovered) {
+          staleWorktreesRecovered = true;
+          await worktreeManager.recoverStaleRunState();
+        }
       }
       return worktreeManager;
     };
@@ -874,8 +975,21 @@ export class DeterministicOrchestrator {
       const { runtime, attempt, tier, engine, isolation, lease, useWorktree, activeWorktreeManager } =
         params;
       let worktreeHandle: GitWorktreeHandle | undefined;
+      let sandboxDir: string | undefined;
 
       try {
+        const extraInputs = collectUpstreamInputs(runtime.node, runtimes);
+        const packet = sliceTaskPacketFromNode({
+          node: runtime.node,
+          runId,
+          attempt,
+          tier,
+          defaultBudget: runtime.taskBudget,
+          ...(runtime.lastRejection !== undefined ? { lastRejection: runtime.lastRejection } : {}),
+          maxPacketTokens: this.config.defaults.maxPacketTokens,
+          ...(extraInputs.length > 0 ? { extraInputs } : {}),
+        });
+
         let taskWorkingDir = baseWorkingDir;
         if (useWorktree && activeWorktreeManager !== undefined) {
           worktreeHandle = await activeWorktreeManager.createWorktree({
@@ -883,19 +997,16 @@ export class DeterministicOrchestrator {
             attempt,
           });
           taskWorkingDir = worktreeHandle.worktreePath;
+        } else if (isolation === 'task-sandbox') {
+          sandboxDir = blackboard.getSandboxPath(runtime.node.id, attempt);
+          prepareTaskSandbox({
+            baseWorkingDir,
+            sandboxDir,
+            inputs: packet.inputs,
+            node: runtime.node,
+          });
+          taskWorkingDir = sandboxDir;
         }
-
-        const extraInputs = collectUpstreamInputs(runtime.node, runtimes);
-        const packet = sliceTaskPacketFromNode({
-          node: runtime.node,
-          runId,
-          attempt,
-          tier,
-          defaultBudget: this.config.budget.defaultTaskBudget,
-          ...(runtime.lastRejection !== undefined ? { lastRejection: runtime.lastRejection } : {}),
-          maxPacketTokens: this.config.defaults.maxPacketTokens,
-          ...(extraInputs.length > 0 ? { extraInputs } : {}),
-        });
 
         const writtenPacket = blackboard.writeTaskPacket(packet);
         runtime.lastPacketPath = writtenPacket.relativePath;
@@ -924,9 +1035,13 @@ export class DeterministicOrchestrator {
           projectRoot: this.projectRoot,
           blackboard,
           abortSignal: runAbortController.signal,
-          cliPreset: options.cliPreset ?? this.config.defaults.cliPreset,
+          cliPreset:
+            options.cliPreset ??
+            runtime.skillPack.defaultCliPreset ??
+            this.config.defaults.cliPreset,
           modelProfile,
           ledger,
+          mcpPool,
         });
 
         const receipt = assertValidWorkerReceipt(rawReceipt, runtime.node.id, attempt);
@@ -936,11 +1051,44 @@ export class DeterministicOrchestrator {
           runtime.lastLogPath = receipt.logPath;
         }
 
-        const usageResult = ledger.recordReceipt(receipt, {
-          tier,
-          taskBudget: runtime.taskBudget,
-          idempotencyKey: `worker:${runId}:${runtime.node.id}:a${attempt}`,
-        });
+        // Avoid double-counting when ApiWorkerAdapter already debited per-turn usage in real time.
+        const alreadyRecorded = ledger.getTaskAttemptUsage(runtime.node.id, attempt);
+        const unrecordedInput = Math.max(
+          0,
+          receipt.metrics.inputTokens - (alreadyRecorded?.inputTokens ?? 0),
+        );
+        const unrecordedOutput = Math.max(
+          0,
+          receipt.metrics.outputTokens - (alreadyRecorded?.outputTokens ?? 0),
+        );
+        const unrecordedCostUsd = Math.max(
+          0,
+          Math.round((receipt.metrics.costUsd - (alreadyRecorded?.costUsd ?? 0)) * 1e9) / 1e9,
+        );
+        const usageResult =
+          alreadyRecorded !== undefined &&
+          unrecordedInput === 0 &&
+          unrecordedOutput === 0 &&
+          unrecordedCostUsd === 0
+            ? {
+                runCircuitBroken: ledger.isCircuitBroken(),
+              }
+            : ledger.recordReceipt(
+                {
+                  ...receipt,
+                  metrics: {
+                    ...receipt.metrics,
+                    inputTokens: unrecordedInput,
+                    outputTokens: unrecordedOutput,
+                    costUsd: unrecordedCostUsd,
+                  },
+                },
+                {
+                  tier,
+                  taskBudget: runtime.taskBudget,
+                  idempotencyKey: `worker:${runId}:${runtime.node.id}:a${attempt}`,
+                },
+              );
 
         this.emit({
           type: 'task_receipt_received',
@@ -990,6 +1138,37 @@ export class DeterministicOrchestrator {
 
         // Gate 1: Deterministic 0-Token Script Verification (SPEC §8.1).
         transitionTask(runtime, 'VERIFYING_SCRIPT', 'Worker submitted artifacts for Gate 1 verification');
+
+        // Zero-Trust Worktree WriteScope Audit: catch out-of-scope edits from run_command / external CLI before Gate 1/Merge.
+        if (worktreeHandle !== undefined && activeWorktreeManager !== undefined) {
+          const scopeAudit = await activeWorktreeManager.auditWorktreeWriteScope(
+            worktreeHandle,
+            packet.writeScope,
+          );
+          if (!scopeAudit.ok) {
+            const violationSummary = `Gate 1 FAILED: Worktree modified file(s) outside writeScope: ${scopeAudit.outOfScopeFiles.slice(0, 5).join(', ')}`;
+            this.emit({
+              type: 'gate1_completed',
+              runId,
+              taskId: runtime.node.id,
+              attempt,
+              passed: false,
+              skipBlindQa: true,
+              summary: violationSummary,
+              timestamp: new Date().toISOString(),
+            });
+            await handleTaskFailure(runtime, {
+              stage: 'gate1',
+              retryReason: 'gate1_rejected',
+              summary: violationSummary,
+              defects: scopeAudit.outOfScopeFiles.map(
+                (file) => `Out-of-scope modification forbidden by writeScope: ${file}`,
+              ),
+              allowArbitration: true,
+            });
+            return;
+          }
+        }
 
         const gate1Report = await this.scriptGate.verify({
           workingDir: taskWorkingDir,
@@ -1053,12 +1232,28 @@ export class DeterministicOrchestrator {
           }
 
           try {
+            const blindQaHighRisk =
+              runtime.skillPack.blindQa?.highRisk ??
+              (runtime.skillPack.id === 'deep-research' ||
+                runtime.skillPack.id === 'tabular-data-cleaning' ||
+                tier === 'tier-2');
+            const blindQaMinPassScore = runtime.skillPack.blindQa?.minPassScore;
+            const blindQaModelProfile =
+              runtime.skillPack.blindQa?.tier !== undefined
+                ? this.router.getModelProfile(runtime.skillPack.blindQa.tier)
+                : undefined;
+            const receiptArtifactPaths = receipt.artifacts.map((artifact) => artifact.path);
+
             // Iron Curtain invariant: NEVER pass receipt.summary, receipt.logPath, or worker logs.
             const qaResult = await this.blindQa.verify({
               workingDir: taskWorkingDir,
               packet,
               skillPack: runtime.skillPack,
               gate1Report,
+              highRisk: blindQaHighRisk,
+              ...(blindQaMinPassScore !== undefined ? { minPassScore: blindQaMinPassScore } : {}),
+              ...(blindQaModelProfile !== undefined ? { modelProfile: blindQaModelProfile } : {}),
+              ...(receiptArtifactPaths.length > 0 ? { modifiedFiles: receiptArtifactPaths } : {}),
               ...(gitDiffPatch !== undefined ? { gitDiff: gitDiffPatch } : {}),
               router: this.router,
               ledger,
@@ -1096,12 +1291,25 @@ export class DeterministicOrchestrator {
               return;
             }
           } catch (error: unknown) {
+            emitBudgetUpdate();
             if (error instanceof BlindQaError && error.code === 'BUDGET_EXCEEDED') {
               tripRunCircuitBreaker(error.message, runtime.node.id);
               transitionTask(runtime, 'CIRCUIT_BROKEN', error.message);
               return;
             }
             const message = error instanceof Error ? error.message : String(error);
+            if (
+              error instanceof BlindQaError &&
+              (error.code === 'INVALID_VERDICT' || error.code === 'LLM_ERROR' || error.code === 'ABORTED')
+            ) {
+              // Blind QA infrastructure / verdict-format failure must NEVER penalize the Worker or trigger worker escalation.
+              transitionTask(
+                runtime,
+                'CIRCUIT_BROKEN',
+                `Blind QA verifier error (${error.code}, worker not penalized): ${message}`,
+              );
+              return;
+            }
             await handleTaskFailure(runtime, {
               stage: 'gate2',
               retryReason: 'gate2_rejected',
@@ -1123,13 +1331,25 @@ export class DeterministicOrchestrator {
               : 'Gate 1 passed (Blind QA disabled); acquiring serial merge lock',
           );
 
-          const mergeResult = await activeWorktreeManager.mergeWorktree(worktreeHandle, {
-            verification: {
-              gate1Passed: true,
-              ...(blindQaEnabled ? { blindQaPassed: true } : { blindQaDisabled: true }),
-            },
-            cleanupOnFinish: true,
-          });
+          // Acquire main-repo merge barrier lock so worktree merges never collide with active non-worktree tasks.
+          const mergeBarrierLease = await lockManager.acquire(
+            `merge:${runtime.node.id}:a${attempt}`,
+            ['**'],
+            { signal: runAbortController.signal },
+          );
+          let mergeResult;
+          try {
+            mergeResult = await activeWorktreeManager.mergeWorktree(worktreeHandle, {
+              verification: {
+                gate1Passed: true,
+                ...(blindQaEnabled ? { blindQaPassed: true } : { blindQaDisabled: true }),
+              },
+              writeScope: packet.writeScope,
+              cleanupOnFinish: true,
+            });
+          } finally {
+            mergeBarrierLease.release();
+          }
 
           this.emit({
             type: 'task_merged',
@@ -1176,13 +1396,30 @@ export class DeterministicOrchestrator {
           return;
         }
 
-        runtime.artifacts =
-          receipt.artifacts.length > 0
-            ? receipt.artifacts.map((item) => ({ ...item }))
-            : collectReceiptArtifacts({
-                workingDir: taskWorkingDir,
-                expectedOutputs: runtime.node.expectedOutputs,
-              });
+        if (sandboxDir !== undefined) {
+          promoteSandboxOutputs({
+            sandboxDir,
+            baseWorkingDir,
+            expectedOutputs: runtime.node.expectedOutputs,
+            receiptArtifacts: receipt.artifacts,
+            writeScope: packet.writeScope,
+          });
+          runtime.artifacts = collectReceiptArtifacts({
+            workingDir: baseWorkingDir,
+            expectedOutputs: runtime.node.expectedOutputs,
+            modifiedFiles: receipt.artifacts
+              .map((item) => item.path)
+              .filter((p) => isPathInWriteScope(p, packet.writeScope)),
+          });
+        } else {
+          runtime.artifacts =
+            receipt.artifacts.length > 0
+              ? receipt.artifacts.map((item) => ({ ...item }))
+              : collectReceiptArtifacts({
+                  workingDir: taskWorkingDir,
+                  expectedOutputs: runtime.node.expectedOutputs,
+                });
+        }
         runtime.lastRejection = undefined;
         transitionTask(
           runtime,
@@ -1202,6 +1439,18 @@ export class DeterministicOrchestrator {
               defects: [message],
               allowArbitration: true,
             });
+          } else if (
+            runtime.fsm.state === 'MERGING' &&
+            error instanceof GitWorktreeError &&
+            error.code === 'DIRTY_MAIN_REPO'
+          ) {
+            await handleTaskFailure(runtime, {
+              stage: 'merge',
+              retryReason: 'merge_conflict',
+              summary: `Transient main repo state during merge: ${message}`,
+              defects: [message],
+              allowArbitration: false,
+            });
           } else {
             transitionTask(runtime, 'CIRCUIT_BROKEN', `Unhandled orchestration error: ${message}`);
           }
@@ -1212,6 +1461,13 @@ export class DeterministicOrchestrator {
             await activeWorktreeManager.cleanupWorktree(worktreeHandle);
           } catch {
             // Cleanup is retried in outer run finally via cleanupAll().
+          }
+        }
+        if (sandboxDir !== undefined && existsSync(sandboxDir)) {
+          try {
+            rmSync(sandboxDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+          } catch {
+            // Best-effort sandbox cleanup; outer run finally sweeps remaining sandboxes.
           }
         }
         if (lease !== undefined && !lease.released) {
@@ -1339,27 +1595,23 @@ export class DeterministicOrchestrator {
 
           let lease: WriteScopeLockLease | undefined;
           if (!useWorktree) {
-            if (state === 'LOCK_WAITING') {
-              const stillConflicting = lockManager.inspectConflicts(node.writeScope);
-              if (stillConflicting.length > 0) {
-                continue;
-              }
-              transitionTask(runtime, 'READY', 'Conflicting writeScope lock released');
-            }
-
-            const lockResult = lockManager.tryAcquire(node.id, node.writeScope);
+            const lockResult = lockManager.tryAcquireFair(node.id, node.writeScope);
             if (!lockResult.acquired) {
               if (runtime.fsm.state === 'READY') {
                 transitionTask(
                   runtime,
                   'LOCK_WAITING',
-                  `Write scope conflicts with active task(s): ${lockResult.holderTaskIds.join(', ')}`,
+                  `Write scope conflicts with active/earlier task(s): ${lockResult.holderTaskIds.join(', ')}`,
                 );
               }
               continue;
             }
+            if (state === 'LOCK_WAITING') {
+              transitionTask(runtime, 'READY', 'Conflicting writeScope lock released');
+            }
             lease = lockResult.lease;
           } else if (state === 'LOCK_WAITING') {
+            lockManager.cancelFairWaiter(node.id);
             transitionTask(runtime, 'READY', 'Resuming worktree-isolated task');
           }
 
@@ -1474,12 +1726,24 @@ export class DeterministicOrchestrator {
       if (activePromises.size > 0) {
         await Promise.allSettled(activePromises.values());
       }
+      try {
+        await mcpPool.closeAll();
+      } catch {
+        // Best-effort final Run-level MCP connection pool teardown.
+      }
       lockManager.clear();
       if (worktreeManager !== undefined) {
         try {
           await worktreeManager.cleanupAll();
         } catch {
           // Best-effort final worktree sweep on shutdown.
+        }
+      }
+      if (existsSync(blackboard.sandboxesDir)) {
+        try {
+          rmSync(blackboard.sandboxesDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+        } catch {
+          // Best-effort final sandbox directory cleanup.
         }
       }
       if (options.abortSignal !== undefined) {

@@ -259,6 +259,7 @@ describe('Milestone 16: Skill Pack Registry & Core Built-in Packs', () => {
         assert.equal(sw.defaultTier, 'tier-1');
         assert.equal(sw.isolation, 'git-worktree');
         assert.equal(sw.blindQaEnabled, true);
+        assert.ok(sw.scriptChecks.length >= 2, 'software-engineering must ship real Gate 1 scriptChecks');
         assert.deepEqual(
           [...sw.allowedTools],
           ['read_file', 'write_file', 'edit_file', 'list_dir', 'run_command'],
@@ -272,6 +273,7 @@ describe('Milestone 16: Skill Pack Registry & Core Built-in Packs', () => {
         assert.equal(dr.defaultTier, 'tier-1');
         assert.equal(dr.isolation, 'task-sandbox');
         assert.equal(dr.blindQaEnabled, true);
+        assert.ok(dr.scriptChecks.length >= 2, 'deep-research must ship real Gate 1 scriptChecks');
         assert.deepEqual(
           [...dr.allowedTools],
           ['read_file', 'write_file', 'list_dir', 'web_search', 'web_fetch'],
@@ -681,7 +683,7 @@ describe('Milestone 16: Skill Pack Registry & Core Built-in Packs', () => {
                     '  return a + b;',
                     '}',
                     'export function safeDivide(a, b) {',
-                    '  // TODO: handle NaN and non-finite inputs later',
+                    '  // Omitted finite number validation for brevity',
                     '  if (b === 0) {',
                     "    throw new RangeError('Division by zero is not allowed');",
                     '  }',
@@ -698,7 +700,7 @@ describe('Milestone 16: Skill Pack Registry & Core Built-in Packs', () => {
 
             // Attempt 3 (tier-2): Clean implementation with finite checks and zero TODOs.
             assert.equal(ctx.packet.tier, 'tier-2');
-            assert.ok(ctx.packet.lastRejection?.includes('TODO'));
+            assert.ok(ctx.packet.lastRejection?.includes('finite'));
             return {
               status: 'SUBMITTED',
               files: {
@@ -743,13 +745,13 @@ describe('Milestone 16: Skill Pack Registry & Core Built-in Packs', () => {
             assert.ok(fullPrompt.includes('TODO'));
             assert.ok(fullPrompt.includes('safeDivide'));
 
-            if (fullPrompt.includes('// TODO:')) {
+            if (fullPrompt.includes('Omitted finite number validation')) {
               return makeMockLlmResponse(
                 JSON.stringify({
                   verdict: 'REJECT',
                   score: 48,
-                  defects: ['src/calculator.mjs contains forbidden TODO placeholder comment'],
-                  summary: 'Rejected due to TODO placeholder in production code.',
+                  defects: ['src/calculator.mjs omits required finite number input validation'],
+                  summary: 'Rejected due to missing finite number boundary guards.',
                 }),
               );
             }

@@ -14,6 +14,7 @@ import {
   DEFAULT_CONFIG_FILENAME,
   loadConfig,
   mergeConfig,
+  resolveModelApiKey,
   writeConfigTemplate,
   type AgentBossConfig,
 } from './config/config.js';
@@ -21,7 +22,14 @@ import {
   DeterministicOrchestrator,
   type OrchestratorRunResult,
 } from './engine/orchestrator.js';
-import { UnifiedLlmClient, type LlmChatRequest, type LlmChatResponse } from './llm/client.js';
+import { BudgetLedger } from './ledger/budget-ledger.js';
+import { CliLlmClient } from './llm/cli-llm-client.js';
+import {
+  UnifiedLlmClient,
+  type LlmChatRequest,
+  type LlmChatResponse,
+  type LlmClient,
+} from './llm/client.js';
 import { TaskPlanner, validateDagPlan } from './planner/planner.js';
 import { ModelRouter } from './router/model-router.js';
 import { AgentBossHttpServer } from './server/http-server.js';
@@ -1068,10 +1076,28 @@ async function handleRunCommand(
   });
   const router = new ModelRouter(config);
 
-  const llmClient =
+  const hasApiKeys =
+    resolveModelApiKey(config.models['tier-1'], env).apiKey !== undefined ||
+    resolveModelApiKey(config.models['tier-2'], env).apiKey !== undefined;
+  const activePreset = config.defaults.cliPreset;
+  const cliBridgeCommand =
+    activePreset === 'agy'
+      ? (config.cli.presets['agy']?.command ?? 'agy')
+      : (config.cli.presets['claude']?.command ?? 'claude');
+  const llmClient: LlmClient =
     config.defaults.engine === 'mock'
       ? createDemoBlindQaLlm()
-      : new UnifiedLlmClient({ env });
+      : config.defaults.engine === 'cli' &&
+          !hasApiKeys &&
+          (activePreset === 'claude' || activePreset === 'agy')
+        ? new CliLlmClient({
+            backend: activePreset,
+            command: cliBridgeCommand,
+            cwd: projectRoot,
+            env,
+            defaultModel: activePreset === 'agy' ? 'gemini-4-neon-high' : 'sonnet',
+          })
+        : new UnifiedLlmClient({ env });
 
   const adapters: WorkerAdapter[] = [
     new ApiWorkerAdapter({ llmClient, modelRouter: router }),
@@ -1084,6 +1110,12 @@ async function handleRunCommand(
       workerId: 'cli-mock-worker',
     }),
   ];
+
+  const sharedLedger = BudgetLedger.fromConfig(
+    runId,
+    config,
+    maxTotalUsd ?? config.budget.maxTotalUsd,
+  );
 
   let plan: DagPlanInput;
   if (planFileArg !== undefined) {
@@ -1102,6 +1134,7 @@ async function handleRunCommand(
         ...(maxConcurrency !== undefined && maxConcurrency >= 1 ? { maxConcurrency } : {}),
       },
       allowedSkillPacks: registry.listIds(),
+      ledger: sharedLedger,
       ...(abortSignal !== undefined ? { abortSignal } : {}),
     });
     plan = planResult.plan;
@@ -1142,6 +1175,7 @@ async function handleRunCommand(
     const result = await orchestrator.runPlan(effectivePlan, {
       runId,
       resumeFromSnapshot: resume,
+      ...(!resume ? { ledger: sharedLedger } : {}),
       ...(cliPreset !== undefined ? { cliPreset } : {}),
       ...(maxTotalUsd !== undefined ? { maxTotalUsd } : {}),
       ...(maxConcurrency !== undefined && maxConcurrency >= 1 ? { maxConcurrency } : {}),
@@ -1307,7 +1341,6 @@ export async function runCli(
   io: CliIoOptions = {},
 ): Promise<number> {
   const cwd = path.resolve(io.cwd ?? process.cwd());
-  const env = io.env ?? process.env;
   const stdout: DashboardWriteStream = io.stdout ?? process.stdout;
   const stderr: DashboardWriteStream = io.stderr ?? process.stderr;
 
@@ -1352,8 +1385,9 @@ export async function runCli(
     const loaded = loadConfig({
       projectRoot,
       ...(configPath !== undefined ? { configPath } : {}),
-      env,
+      ...(io.env !== undefined ? { env: io.env, loadDotEnv: false } : { loadDotEnv: true }),
     });
+    const effectiveEnv = loaded.resolvedEnv;
 
     switch (command) {
       case 'packs':
@@ -1373,7 +1407,7 @@ export async function runCli(
           flags,
           projectRoot,
           loaded.config,
-          env,
+          effectiveEnv,
           color,
           stdout,
           io.abortSignal,

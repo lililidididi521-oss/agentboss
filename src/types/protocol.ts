@@ -154,53 +154,78 @@ export const BlindQaVerdictSchema = z
         message: 'REJECT verdict must include at least one structured defect',
       });
     }
+    if (value.verdict === 'PASS' && value.defects.length > 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['defects'],
+        message: 'PASS verdict must not contain unresolved defects',
+      });
+    }
   });
 
 export type BlindQaVerdict = z.infer<typeof BlindQaVerdictSchema>;
 
-export const ScriptCheckRuleSchema = z.discriminatedUnion('type', [
-  z.strictObject({
-    type: z.literal('file_exists'),
-    path: z.string().min(1),
-  }),
-  z.strictObject({
-    type: z.literal('min_bytes'),
-    path: z.string().min(1),
-    minBytes: z.number().int().min(1),
-  }),
-  z.strictObject({
-    type: z.literal('json_valid'),
-    path: z.string().min(1),
-    requiredKeys: z.array(z.string().min(1)).max(32).optional(),
-  }),
-  z.strictObject({
-    type: z.literal('csv_schema'),
-    path: z.string().min(1),
-    requiredColumns: z.array(z.string().min(1)).max(64).optional(),
-    minRows: z.number().int().min(0).optional(),
-    allowEmptyCells: z.boolean().optional(),
-  }),
-  z.strictObject({
-    type: z.literal('regex_match'),
-    path: z.string().min(1),
-    pattern: z.string().min(1),
-    flags: z.string().max(8).optional(),
-    mustMatch: z.boolean().optional(),
-  }),
-  z.strictObject({
-    type: z.literal('command'),
-    command: z.string().min(1),
-    args: z.array(z.string()).max(32).optional(),
-    timeoutSec: z.number().int().min(5).max(600).optional(),
-    cwd: z.string().min(1).optional(),
-  }),
-  z.strictObject({
-    type: z.literal('urls_alive'),
-    path: z.string().min(1),
-    minUrls: z.number().int().min(0).optional(),
-    timeoutSec: z.number().int().min(1).max(60).optional(),
-  }),
-]);
+export const ScriptCheckRuleSchema = z
+  .discriminatedUnion('type', [
+    z.strictObject({
+      type: z.literal('file_exists'),
+      path: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+    }),
+    z.strictObject({
+      type: z.literal('min_bytes'),
+      path: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+      minBytes: z.number().int().min(1),
+    }),
+    z.strictObject({
+      type: z.literal('json_valid'),
+      path: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+      requiredKeys: z.array(z.string().min(1)).max(32).optional(),
+    }),
+    z.strictObject({
+      type: z.literal('csv_schema'),
+      path: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+      requiredColumns: z.array(z.string().min(1)).max(64).optional(),
+      minRows: z.number().int().min(0).optional(),
+      allowEmptyCells: z.boolean().optional(),
+    }),
+    z.strictObject({
+      type: z.literal('regex_match'),
+      path: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+      pattern: z.string().min(1),
+      flags: z.string().max(8).optional(),
+      mustMatch: z.boolean().optional(),
+    }),
+    z.strictObject({
+      type: z.literal('command'),
+      command: z.string().min(1),
+      args: z.array(z.string()).max(32).optional(),
+      timeoutSec: z.number().int().min(5).max(600).optional(),
+      cwd: z.string().min(1).optional(),
+    }),
+    z.strictObject({
+      type: z.literal('urls_alive'),
+      path: z.string().min(1).optional(),
+      target: z.string().min(1).optional(),
+      minUrls: z.number().int().min(0).optional(),
+      timeoutSec: z.number().int().min(1).max(60).optional(),
+      requiredKeywords: z.array(z.string().min(1).max(120)).max(16).optional(),
+      maxBodyBytes: z.number().int().min(1_024).max(256_000).optional(),
+    }),
+  ])
+  .superRefine((rule, ctx) => {
+    if (rule.type !== 'command' && rule.path === undefined && rule.target === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['target'],
+        message: `Script check rule "${rule.type}" requires either "target" or "path"`,
+      });
+    }
+  });
 
 export type ScriptCheckRule = z.infer<typeof ScriptCheckRuleSchema>;
 

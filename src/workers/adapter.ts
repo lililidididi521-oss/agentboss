@@ -14,6 +14,7 @@ import {
   IsolationModeSchema,
   ReceiptSchema,
   ScriptCheckRuleSchema,
+  TaskBudgetOverrideSchema,
   WorkerEngineSchema,
   WorkerTierSchema,
   type ArtifactRecord,
@@ -22,7 +23,7 @@ import {
   type TaskPacket,
   type WorkerEngine,
 } from '../types/protocol.js';
-import { McpServerConfigSchema } from './mcp-client.js';
+import { McpServerConfigSchema, type McpConnectionPool } from './mcp-client.js';
 import { BuiltInToolNameSchema } from './tools.js';
 
 export const MAX_SKILL_INSTRUCTIONS_CHARS = 800;
@@ -31,6 +32,14 @@ export const MAX_RECEIPT_BLOCK_REASON_CHARS = 240;
 export const DEFAULT_MAX_RECEIPT_ARTIFACTS = 16;
 
 const SAFE_SKILL_PACK_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u;
+
+export const SkillPackBlindQaPolicySchema = z.strictObject({
+  tier: WorkerTierSchema.optional(),
+  minPassScore: z.number().int().min(0).max(100).optional(),
+  highRisk: z.boolean().optional(),
+});
+
+export type SkillPackBlindQaPolicy = z.infer<typeof SkillPackBlindQaPolicySchema>;
 
 export const SkillPackSpecSchema = z.strictObject({
   id: z
@@ -47,12 +56,16 @@ export const SkillPackSpecSchema = z.strictObject({
   version: z.string().trim().min(1).max(32).default('1.0.0'),
   defaultTier: WorkerTierSchema.default('tier-1'),
   defaultEngine: WorkerEngineSchema.default('api'),
+  defaultCliPreset: z.string().trim().min(1).max(64).optional(),
   isolation: IsolationModeSchema.default('task-sandbox'),
   allowedTools: z.array(BuiltInToolNameSchema).readonly().default([]),
   mcpServers: z.array(McpServerConfigSchema).readonly().default([]),
   scriptChecks: z.array(ScriptCheckRuleSchema).max(16).readonly().default([]),
   blindQaChecklist: z.array(z.string().trim().min(1).max(200)).max(12).readonly().default([]),
+  blindQa: SkillPackBlindQaPolicySchema.optional(),
   maxRetries: z.number().int().min(0).max(5).default(2),
+  maxTurns: z.number().int().min(1).max(100).optional(),
+  budgetOverride: TaskBudgetOverrideSchema.optional(),
   blindQaEnabled: z.boolean().default(true),
   instructions: z.string().max(MAX_SKILL_INSTRUCTIONS_CHARS).default(''),
   sourceDir: z.string().min(1).optional(),
@@ -71,6 +84,7 @@ export interface WorkerExecutionContext {
   readonly cliPreset?: string;
   readonly modelProfile?: ModelProfile;
   readonly ledger?: BudgetLedger;
+  readonly mcpPool?: McpConnectionPool;
 }
 
 export interface WorkerAdapterHealth {

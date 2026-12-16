@@ -13,10 +13,10 @@ import {
 export const DEFAULT_CONFIG_FILENAME = 'agentboss.config.yaml';
 
 export const MODEL_PROVIDERS = ['openai-compatible', 'anthropic', 'mock'] as const;
-export const CLI_PROMPT_ARG_MODES = ['arg', 'flag'] as const;
+export const CLI_PROMPT_ARG_MODES = ['arg', 'flag', 'stdin', 'file'] as const;
 
 const ENV_VAR_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const ENV_TEMPLATE_TOKEN_REGEX = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/gu;
+const ENV_TEMPLATE_TOKEN_REGEX = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/gu;
 const EXACT_ENV_TEMPLATE_REGEX = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u;
 
 export const ModelProviderSchema = z.enum(MODEL_PROVIDERS);
@@ -188,12 +188,14 @@ export interface LoadConfigOptions {
   readonly projectRoot?: string;
   readonly configPath?: string;
   readonly env?: EnvMap;
+  readonly loadDotEnv?: boolean;
 }
 
 export interface LoadedConfig {
   readonly config: AgentBossConfig;
   readonly configPath: string;
   readonly source: 'file' | 'defaults';
+  readonly resolvedEnv: EnvMap;
 }
 
 export interface ResolvedEnvTemplate {
@@ -270,7 +272,7 @@ function buildBaseDefaultConfig(): AgentBossConfig {
       presets: {
         claude: {
           command: 'claude',
-          args: ['--print', '--output-format', 'text', '--permission-mode', 'bypassPermissions'],
+          args: ['--print', '--output-format', 'json', '--permission-mode', 'bypassPermissions'],
           promptArgMode: 'arg',
         },
         codex: {
@@ -282,6 +284,19 @@ function buildBaseDefaultConfig(): AgentBossConfig {
           command: 'opencode',
           args: ['run'],
           promptArgMode: 'arg',
+        },
+        agy: {
+          command: 'agy',
+          args: [
+            '--output-format',
+            'json',
+            '--mode',
+            'auto',
+            '--dangerously-skip-permissions',
+            '--disable-slash-commands',
+          ],
+          promptArgMode: 'flag',
+          promptFlag: '--print',
         },
       },
     },
@@ -365,9 +380,383 @@ export function parseConfigYaml(rawYaml: string): AgentBossConfig {
   return mergeConfig(buildBaseDefaultConfig(), validatedOverride);
 }
 
+function unescapeDoubleQuotedEnvValue(raw: string): string {
+  let result = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (ch === '\\' && i + 1 < raw.length) {
+      const next = raw[i + 1];
+      if (next === 'n') {
+        result += '\n';
+        i += 1;
+        continue;
+      }
+      if (next === 'r') {
+        result += '\r';
+        i += 1;
+        continue;
+      }
+      if (next === 't') {
+        result += '\t';
+        i += 1;
+        continue;
+      }
+      if (next === '"' || next === '\\') {
+        result += next;
+        i += 1;
+        continue;
+      }
+    }
+    if (ch !== undefined) {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+export function parseDotEnv(rawContent: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  const text = rawContent.startsWith('\uFEFF') ? rawContent.slice(1) : rawContent;
+  const lines = text.split(/\r?\n/u);
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0 || trimmed.startsWith('#')) {
+      continue;
+    }
+
+    const withoutExport = trimmed.startsWith('export ')
+      ? trimmed.slice('export '.length).trim()
+      : trimmed;
+    const eqIdx = withoutExport.indexOf('=');
+    if (eqIdx <= 0) {
+      continue;
+    }
+
+    const key = withoutExport.slice(0, eqIdx).trim();
+    if (!ENV_VAR_NAME_REGEX.test(key)) {
+      continue;
+    }
+
+    const rawValue = withoutExport.slice(eqIdx + 1).trim();
+    if (rawValue.length === 0) {
+      result[key] = '';
+      continue;
+    }
+
+    if (rawValue.startsWith('"')) {
+      let closingIdx = -1;
+      for (let i = 1; i < rawValue.length; i += 1) {
+        if (rawValue[i] === '"' && rawValue[i - 1] !== '\\') {
+          closingIdx = i;
+          break;
+        }
+      }
+      const inner = closingIdx >= 1 ? rawValue.slice(1, closingIdx) : rawValue.slice(1);
+      result[key] = unescapeDoubleQuotedEnvValue(inner);
+      continue;
+    }
+
+    if (rawValue.startsWith("'")) {
+      const closingIdx = rawValue.indexOf("'", 1);
+      result[key] = closingIdx >= 1 ? rawValue.slice(1, closingIdx) : rawValue.slice(1);
+      continue;
+    }
+
+    // Unquoted value: strip trailing `# comment` only when preceded by whitespace.
+    const commentMatch = /\s+#/u.exec(rawValue);
+    const cleaned =
+      commentMatch !== null ? rawValue.slice(0, commentMatch.index).trim() : rawValue.trim();
+    result[key] = cleaned;
+  }
+
+  return result;
+}
+
+export function loadDotEnvFiles(
+  projectRoot: string,
+  baseEnv: EnvMap = process.env,
+): Record<string, string | undefined> {
+  const resolvedRoot = path.resolve(projectRoot);
+  const merged: Record<string, string | undefined> = {};
+
+  for (const filename of ['.env', '.env.local']) {
+    const candidate = path.join(resolvedRoot, filename);
+    if (!existsSync(candidate)) {
+      continue;
+    }
+    const content = readFileSync(candidate, 'utf8');
+    const parsed = parseDotEnv(content);
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value.trim().length > 0) {
+        merged[key] = value;
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value !== undefined && value.trim().length > 0) {
+      merged[key] = value;
+    } else if (!(key in merged)) {
+      merged[key] = value;
+    }
+  }
+
+  return merged;
+}
+
+function readNonEmptyEnv(env: EnvMap, key: string): string | undefined {
+  const val = env[key]?.trim();
+  return val !== undefined && val.length > 0 ? val : undefined;
+}
+
+function readPositiveNumberEnv(env: EnvMap, key: string): number | undefined {
+  const raw = readNonEmptyEnv(env, key);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) {
+    throw new Error(`Environment variable "${key}" must be a positive number, received "${raw}"`);
+  }
+  return num;
+}
+
+function readNonNegativeNumberEnv(env: EnvMap, key: string): number | undefined {
+  const raw = readNonEmptyEnv(env, key);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(`Environment variable "${key}" must be a non-negative number, received "${raw}"`);
+  }
+  return num;
+}
+
+function readBooleanEnv(env: EnvMap, key: string): boolean | undefined {
+  const raw = readNonEmptyEnv(env, key)?.toLowerCase();
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (raw === 'true' || raw === '1' || raw === 'yes') {
+    return true;
+  }
+  if (raw === 'false' || raw === '0' || raw === 'no') {
+    return false;
+  }
+  throw new Error(`Environment variable "${key}" must be a boolean, received "${raw}"`);
+}
+
+export function applyEnvConfigOverrides(
+  baseConfig: AgentBossConfig,
+  env: EnvMap = process.env,
+): AgentBossConfig {
+  const defaultsOverride: Record<string, unknown> = {};
+  const budgetOverride: Record<string, unknown> = {};
+  const tier1Override: Record<string, unknown> = {};
+  const tier2Override: Record<string, unknown> = {};
+  const cliPresetsOverride: Record<string, CliPreset> = {};
+
+  const envEngine = readNonEmptyEnv(env, 'AGENTBOSS_ENGINE');
+  if (envEngine !== undefined) {
+    defaultsOverride['engine'] = WorkerEngineSchema.parse(envEngine);
+  }
+  const envCliPreset = readNonEmptyEnv(env, 'AGENTBOSS_CLI_PRESET');
+  if (envCliPreset !== undefined) {
+    defaultsOverride['cliPreset'] = envCliPreset;
+  }
+  const envMaxConc = readPositiveNumberEnv(env, 'AGENTBOSS_MAX_CONCURRENCY');
+  if (envMaxConc !== undefined) {
+    defaultsOverride['maxConcurrency'] = Math.trunc(envMaxConc);
+  }
+  const envBlindQa = readBooleanEnv(env, 'AGENTBOSS_BLIND_QA_ENABLED');
+  if (envBlindQa !== undefined) {
+    defaultsOverride['blindQaEnabled'] = envBlindQa;
+  }
+  const envMaxUsd = readPositiveNumberEnv(env, 'AGENTBOSS_MAX_TOTAL_USD');
+  if (envMaxUsd !== undefined) {
+    budgetOverride['maxTotalUsd'] = envMaxUsd;
+  }
+
+  const cliPathMappings: ReadonlyArray<readonly [string, string]> = [
+    ['CLAUDE_CLI_PATH', 'claude'],
+    ['OPENCODE_CLI_PATH', 'opencode'],
+    ['CODEX_CLI_PATH', 'codex'],
+    ['AGY_CLI_PATH', 'agy'],
+  ];
+  for (const [envVar, presetName] of cliPathMappings) {
+    const cliPath = readNonEmptyEnv(env, envVar);
+    const existingPreset = baseConfig.cli.presets[presetName];
+    if (cliPath !== undefined && existingPreset !== undefined) {
+      cliPresetsOverride[presetName] = CliPresetSchema.parse({
+        ...existingPreset,
+        command: cliPath,
+      });
+    }
+  }
+
+  // Smart single-key defaults so users can paste a single provider key in `.env` and run immediately.
+  const openAiKey = readNonEmptyEnv(env, 'OPENAI_API_KEY');
+  const openAiBaseUrl = readNonEmptyEnv(env, 'OPENAI_BASE_URL');
+  const anthropicKey = readNonEmptyEnv(env, 'ANTHROPIC_API_KEY');
+  const anthropicBaseUrl = readNonEmptyEnv(env, 'ANTHROPIC_BASE_URL');
+  const deepSeekKey = readNonEmptyEnv(env, 'DEEPSEEK_API_KEY');
+  const deepSeekBaseUrl = readNonEmptyEnv(env, 'DEEPSEEK_BASE_URL') ?? 'https://api.deepseek.com/v1';
+  const openRouterKey = readNonEmptyEnv(env, 'OPENROUTER_API_KEY');
+  const geminiKey = readNonEmptyEnv(env, 'GEMINI_API_KEY');
+
+  if (deepSeekKey !== undefined && openAiKey === undefined) {
+    tier1Override['provider'] = 'openai-compatible';
+    tier1Override['model'] = 'deepseek-chat';
+    tier1Override['baseUrl'] = deepSeekBaseUrl;
+    tier1Override['apiKeyEnv'] = 'DEEPSEEK_API_KEY';
+    tier1Override['inputPricePer1MTokens'] = 0.27;
+    tier1Override['outputPricePer1MTokens'] = 1.1;
+
+    if (anthropicKey === undefined) {
+      tier2Override['provider'] = 'openai-compatible';
+      tier2Override['model'] = 'deepseek-reasoner';
+      tier2Override['baseUrl'] = deepSeekBaseUrl;
+      tier2Override['apiKeyEnv'] = 'DEEPSEEK_API_KEY';
+      tier2Override['inputPricePer1MTokens'] = 0.55;
+      tier2Override['outputPricePer1MTokens'] = 2.19;
+    }
+  } else if (openAiKey !== undefined) {
+    if (openAiBaseUrl !== undefined) {
+      tier1Override['baseUrl'] = openAiBaseUrl;
+    }
+    if (anthropicKey === undefined) {
+      tier2Override['provider'] = 'openai-compatible';
+      tier2Override['model'] = 'gpt-4.1';
+      tier2Override['baseUrl'] = openAiBaseUrl ?? 'https://api.openai.com/v1';
+      tier2Override['apiKeyEnv'] = 'OPENAI_API_KEY';
+      tier2Override['inputPricePer1MTokens'] = 2.0;
+      tier2Override['outputPricePer1MTokens'] = 8.0;
+    }
+  } else if (anthropicKey !== undefined) {
+    if (anthropicBaseUrl !== undefined) {
+      tier2Override['baseUrl'] = anthropicBaseUrl;
+    }
+    tier1Override['provider'] = 'anthropic';
+    tier1Override['model'] = 'claude-3-5-haiku-latest';
+    tier1Override['baseUrl'] = anthropicBaseUrl ?? 'https://api.anthropic.com';
+    tier1Override['apiKeyEnv'] = 'ANTHROPIC_API_KEY';
+    tier1Override['inputPricePer1MTokens'] = 0.8;
+    tier1Override['outputPricePer1MTokens'] = 4.0;
+  } else if (openRouterKey !== undefined) {
+    const orUrl = readNonEmptyEnv(env, 'OPENROUTER_BASE_URL') ?? 'https://openrouter.ai/api/v1';
+    tier1Override['provider'] = 'openai-compatible';
+    tier1Override['model'] = 'openai/gpt-4o-mini';
+    tier1Override['baseUrl'] = orUrl;
+    tier1Override['apiKeyEnv'] = 'OPENROUTER_API_KEY';
+    tier1Override['inputPricePer1MTokens'] = 0.15;
+    tier1Override['outputPricePer1MTokens'] = 0.6;
+
+    tier2Override['provider'] = 'openai-compatible';
+    tier2Override['model'] = 'anthropic/claude-sonnet-4';
+    tier2Override['baseUrl'] = orUrl;
+    tier2Override['apiKeyEnv'] = 'OPENROUTER_API_KEY';
+    tier2Override['inputPricePer1MTokens'] = 3.0;
+    tier2Override['outputPricePer1MTokens'] = 15.0;
+  } else if (geminiKey !== undefined) {
+    const geminiUrl =
+      readNonEmptyEnv(env, 'GEMINI_BASE_URL') ??
+      'https://generativelanguage.googleapis.com/v1beta/openai';
+    tier1Override['provider'] = 'openai-compatible';
+    tier1Override['model'] = 'gemini-2.5-flash';
+    tier1Override['baseUrl'] = geminiUrl;
+    tier1Override['apiKeyEnv'] = 'GEMINI_API_KEY';
+    tier1Override['inputPricePer1MTokens'] = 0.15;
+    tier1Override['outputPricePer1MTokens'] = 0.6;
+
+    tier2Override['provider'] = 'openai-compatible';
+    tier2Override['model'] = 'gemini-2.5-pro';
+    tier2Override['baseUrl'] = geminiUrl;
+    tier2Override['apiKeyEnv'] = 'GEMINI_API_KEY';
+    tier2Override['inputPricePer1MTokens'] = 1.25;
+    tier2Override['outputPricePer1MTokens'] = 10.0;
+  }
+
+  if (anthropicKey !== undefined && anthropicBaseUrl !== undefined && tier2Override['baseUrl'] === undefined) {
+    tier2Override['baseUrl'] = anthropicBaseUrl;
+  }
+
+  // Explicit per-tier overrides always take highest priority.
+  const applyExplicitTierEnv = (prefix: 'TIER1' | 'TIER2', target: Record<string, unknown>): void => {
+    const provider = readNonEmptyEnv(env, `${prefix}_PROVIDER`);
+    if (provider !== undefined) {
+      target['provider'] = ModelProviderSchema.parse(provider);
+    }
+    const model = readNonEmptyEnv(env, `${prefix}_MODEL`);
+    if (model !== undefined) {
+      target['model'] = model;
+    }
+    const baseUrl = readNonEmptyEnv(env, `${prefix}_BASE_URL`);
+    if (baseUrl !== undefined) {
+      target['baseUrl'] = baseUrl;
+    }
+    const apiKeyEnv = readNonEmptyEnv(env, `${prefix}_API_KEY_ENV`);
+    if (apiKeyEnv !== undefined) {
+      target['apiKeyEnv'] = apiKeyEnv;
+    } else if (readNonEmptyEnv(env, `${prefix}_API_KEY`) !== undefined) {
+      target['apiKeyEnv'] = `${prefix}_API_KEY`;
+    }
+    const inPrice = readNonNegativeNumberEnv(env, `${prefix}_INPUT_PRICE_PER_1M`);
+    if (inPrice !== undefined) {
+      target['inputPricePer1MTokens'] = inPrice;
+    }
+    const outPrice = readNonNegativeNumberEnv(env, `${prefix}_OUTPUT_PRICE_PER_1M`);
+    if (outPrice !== undefined) {
+      target['outputPricePer1MTokens'] = outPrice;
+    }
+  };
+
+  applyExplicitTierEnv('TIER1', tier1Override);
+  applyExplicitTierEnv('TIER2', tier2Override);
+
+  const hasOverrides =
+    Object.keys(defaultsOverride).length > 0 ||
+    Object.keys(budgetOverride).length > 0 ||
+    Object.keys(tier1Override).length > 0 ||
+    Object.keys(tier2Override).length > 0 ||
+    Object.keys(cliPresetsOverride).length > 0;
+
+  if (!hasOverrides) {
+    return baseConfig;
+  }
+
+  return mergeConfig(baseConfig, {
+    ...(Object.keys(defaultsOverride).length > 0
+      ? { defaults: defaultsOverride as AgentBossConfigOverride['defaults'] }
+      : {}),
+    ...(Object.keys(budgetOverride).length > 0
+      ? { budget: budgetOverride as AgentBossConfigOverride['budget'] }
+      : {}),
+    ...(Object.keys(tier1Override).length > 0 || Object.keys(tier2Override).length > 0
+      ? {
+          models: {
+            ...(Object.keys(tier1Override).length > 0
+              ? { 'tier-1': tier1Override as ModelProfileOverride }
+              : {}),
+            ...(Object.keys(tier2Override).length > 0
+              ? { 'tier-2': tier2Override as ModelProfileOverride }
+              : {}),
+          },
+        }
+      : {}),
+    ...(Object.keys(cliPresetsOverride).length > 0
+      ? { cli: { presets: cliPresetsOverride } }
+      : {}),
+  });
+}
+
 export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
-  const env = options.env ?? process.env;
   const projectRoot = path.resolve(options.projectRoot ?? process.cwd());
+  const shouldLoadDotEnv = options.loadDotEnv ?? options.env === undefined;
+  const baseEnv = options.env ?? process.env;
+  const env = shouldLoadDotEnv ? loadDotEnvFiles(projectRoot, baseEnv) : baseEnv;
+
   const envConfigPath = env['AGENTBOSS_CONFIG']?.trim();
   const configuredPath =
     options.configPath ??
@@ -383,18 +772,20 @@ export function loadConfig(options: LoadConfigOptions = {}): LoadedConfig {
       throw new Error(`AgentBoss config file not found: ${resolvedPath}`);
     }
     return {
-      config: createDefaultConfig(),
+      config: applyEnvConfigOverrides(createDefaultConfig(), env),
       configPath: resolvedPath,
       source: 'defaults',
+      resolvedEnv: env,
     };
   }
 
   const rawYaml = readFileSync(resolvedPath, 'utf8');
-  const config = parseConfigYaml(rawYaml);
+  const config = applyEnvConfigOverrides(parseConfigYaml(rawYaml), env);
   return {
     config,
     configPath: resolvedPath,
     source: 'file',
+    resolvedEnv: env,
   };
 }
 
@@ -403,16 +794,22 @@ export function resolveEnvTemplate(
   env: EnvMap = process.env,
 ): ResolvedEnvTemplate {
   const missingVars: string[] = [];
-  const value = input.replace(ENV_TEMPLATE_TOKEN_REGEX, (_match, varName: string) => {
-    const resolved = env[varName]?.trim();
-    if (resolved === undefined || resolved.length === 0) {
-      if (!missingVars.includes(varName)) {
-        missingVars.push(varName);
+  const value = input.replace(
+    ENV_TEMPLATE_TOKEN_REGEX,
+    (_match, varName: string, fallback: string | undefined) => {
+      const resolved = env[varName]?.trim();
+      if (resolved === undefined || resolved.length === 0) {
+        if (fallback !== undefined) {
+          return fallback;
+        }
+        if (!missingVars.includes(varName)) {
+          missingVars.push(varName);
+        }
+        return '';
       }
-      return '';
-    }
-    return resolved;
-  });
+      return resolved;
+    },
+  );
 
   return {
     value,

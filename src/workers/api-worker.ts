@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
+import { computeBufferSha256 } from '../blackboard/workspace.js';
 import { truncateTextSafely } from '../blackboard/slicer.js';
 import { ModelProfileSchema, type ModelProfile } from '../config/config.js';
 import {
@@ -10,11 +11,16 @@ import {
 import {
   LlmClientError,
   extractJsonFromText,
+  type JsonObject,
   type LlmChatResponse,
   type LlmClient,
   type LlmMessage,
+  type LlmToolCall,
 } from '../llm/client.js';
-import type { ModelRouter } from '../router/model-router.js';
+import {
+  estimateProfileMinReserveUsd,
+  type ModelRouter,
+} from '../router/model-router.js';
 import {
   ReceiptSchema,
   TaskPacketSchema,
@@ -98,43 +104,234 @@ interface ParsedConclusion {
   readonly blockReason?: string;
 }
 
-function buildSystemPrompt(skillPack: SkillPackSpec, packet: TaskPacket): string {
+const RECENT_UNFOLDED_TURN_WINDOW = 2;
+const DEHYDRATE_ARG_MIN_CHARS = 256;
+const FOLD_TOOL_RESULT_MIN_CHARS = 240;
+
+interface TurnTaggedMessage {
+  readonly turn: number;
+  readonly message: LlmMessage;
+}
+
+function buildSystemPrompt(skillPack: SkillPackSpec): string {
   const lines: string[] = [
-    `You are an AgentBoss micro-agent worker executing a single sliced TaskPacket for Skill Pack "${skillPack.name}" (${skillPack.id}).`,
-    `Skill Pack description: ${skillPack.description}`,
+    `You are an AgentBoss micro-agent worker for Skill Pack "${skillPack.name}" (${skillPack.id}).`,
+    `Role: ${skillPack.description}`,
   ];
   if (skillPack.instructions.trim().length > 0) {
-    lines.push(`Skill instructions:\n${skillPack.instructions.trim()}`);
+    lines.push(`Instructions:\n${skillPack.instructions.trim()}`);
   }
   lines.push(
     'Rules:',
-    `- Write or edit files strictly within writeScope: ${packet.writeScope.join(', ')}.`,
-    '- Do not attempt to declare the task DONE; downstream Gate 1 and Gate 2 verify all artifacts.',
-    '- When finished, reply without tool calls using a concise JSON object: {"status":"SUBMITTED"|"BLOCKED"|"FAILED","summary":"...","blockReason":"optional when BLOCKED"}.',
+    '- Write/edit files strictly within packet.writeScope.',
+    '- Never declare DONE; downstream Gate 1 and Gate 2 verify outputs.',
+    '- Finish without tool calls using JSON: {"status":"SUBMITTED"|"BLOCKED"|"FAILED","summary":"...","blockReason":"optional"}.',
   );
   return lines.join('\n');
 }
 
 function buildUserPrompt(packet: TaskPacket): string {
-  // Strictly serialize only the <500-token sliced TaskPacket (SPEC §4.1 & AGENTS.md redline #2).
-  return `Execute this TaskPacket and produce all expectedOutputs:\n${JSON.stringify(packet)}`;
+  // Strictly serialize only task-relevant fields from the <500-token sliced TaskPacket
+  // (omitting scheduler-only metadata: runId, estimatedTokens, budget, readOnly).
+  const slimPayload: Record<string, unknown> = {
+    taskId: packet.taskId,
+    attempt: packet.attempt,
+    goal: packet.goal,
+    inputs: packet.inputs.map((inp) => ({ path: inp.path, summary: inp.summary })),
+    expectedOutputs: packet.expectedOutputs,
+    writeScope: packet.writeScope,
+    acceptanceCriteria: packet.acceptanceCriteria,
+    ...(packet.lastRejection !== undefined ? { lastRejection: packet.lastRejection } : {}),
+  };
+  return `Execute this TaskPacket and produce all expectedOutputs:\n${JSON.stringify(slimPayload)}`;
 }
 
-function formatToolOutputForModel(
+function dehydrateLargeString(value: string, label: string): string {
+  const digest = computeBufferSha256(value).slice(0, 8);
+  return `[dehydrated ${label}: ${value.length} chars, sha256=${digest}, persisted on disk]`;
+}
+
+function dehydrateToolCallForHistory(call: LlmToolCall): LlmToolCall {
+  if (call.name !== 'write_file' && call.name !== 'edit_file') {
+    return call;
+  }
+  let changed = false;
+  const nextArgs: JsonObject = { ...call.arguments };
+  for (const field of ['content', 'replacement', 'target'] as const) {
+    const val = nextArgs[field];
+    if (typeof val === 'string' && val.length > DEHYDRATE_ARG_MIN_CHARS) {
+      nextArgs[field] = dehydrateLargeString(val, `${call.name}.${field}`);
+      changed = true;
+    }
+  }
+  if (!changed) {
+    return call;
+  }
+  return {
+    id: call.id,
+    name: call.name,
+    arguments: nextArgs,
+  };
+}
+
+function foldHistoricalToolMessage(msg: Extract<LlmMessage, { readonly role: 'tool' }>): LlmMessage {
+  if (msg.content.length <= FOLD_TOOL_RESULT_MIN_CHARS) {
+    return msg;
+  }
+  const toolLabel = msg.name ?? 'tool';
+  try {
+    const parsed: unknown = JSON.parse(msg.content);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>;
+      if (toolLabel === 'read_file' && typeof rec['path'] === 'string') {
+        const linesInfo =
+          typeof rec['startLine'] === 'number' && typeof rec['endLine'] === 'number'
+            ? `lines ${rec['startLine']}-${rec['endLine']}/${String(rec['totalLines'] ?? '?')}`
+            : '';
+        const bytesInfo = typeof rec['totalBytes'] === 'number' ? `, ${rec['totalBytes']}B` : '';
+        const digest =
+          typeof rec['content'] === 'string' ? `, sha256=${computeBufferSha256(rec['content']).slice(0, 8)}` : '';
+        return {
+          ...msg,
+          content: `[folded read_file ${rec['path']}: ${linesInfo}${bytesInfo}${digest}]`,
+        };
+      }
+      if ((toolLabel === 'write_file' || toolLabel === 'edit_file') && typeof rec['path'] === 'string') {
+        return {
+          ...msg,
+          content: `[folded ${toolLabel} ${rec['path']}: ${String(rec['bytes'] ?? '?')}B, sha256=${String(rec['sha256'] ?? '').slice(0, 8)}]`,
+        };
+      }
+      if (toolLabel === 'list_dir' && typeof rec['path'] === 'string' && Array.isArray(rec['entries'])) {
+        return {
+          ...msg,
+          content: `[folded list_dir ${rec['path']}: ${rec['entries'].length} entries]`,
+        };
+      }
+      if (toolLabel === 'run_command') {
+        return {
+          ...msg,
+          content: `[folded run_command: exitCode=${String(rec['exitCode'] ?? '?')}, ${String(rec['durationMs'] ?? '?')}ms]`,
+        };
+      }
+    }
+  } catch {
+    // Non-JSON tool output; fall through to generic compact 1-line fold.
+  }
+
+  const firstLine = msg.content.replace(/\s+/gu, ' ').trim().slice(0, 120);
+  return {
+    ...msg,
+    content: `[folded ${toolLabel} (${msg.content.length} chars): ${firstLine}]`,
+  };
+}
+
+function buildCompactedMessagesForTurn(
+  history: readonly TurnTaggedMessage[],
+  currentTurn: number,
+): LlmMessage[] {
+  const foldCutoffTurn = currentTurn - RECENT_UNFOLDED_TURN_WINDOW;
+  return history.map((entry) => {
+    const { turn, message } = entry;
+    if (turn <= 0 || turn > foldCutoffTurn) {
+      return message;
+    }
+    if (message.role === 'assistant' && message.toolCalls !== undefined && message.toolCalls.length > 0) {
+      return {
+        ...message,
+        toolCalls: message.toolCalls.map(dehydrateToolCallForHistory),
+      };
+    }
+    if (message.role === 'tool') {
+      return foldHistoricalToolMessage(message);
+    }
+    return message;
+  });
+}
+
+function truncateHeadAndTail(
+  text: string,
+  maxChars: number,
+  headChars = 500,
+): string {
+  if (text.length <= maxChars) {
+    return text;
+  }
+  const marker = '\n...[middle truncated]...\n';
+  if (maxChars <= marker.length + 20) {
+    return text.slice(0, Math.max(0, maxChars));
+  }
+  const available = maxChars - marker.length;
+  const headLen = Math.min(headChars, Math.floor(available * 0.35));
+  const tailLen = Math.max(0, available - headLen);
+  return `${text.slice(0, headLen)}${marker}${text.slice(text.length - tailLen)}`;
+}
+
+function extractDiagnosticDetailFromOutput(output: string): string {
+  const trimmed = output.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+      const record = parsed as Record<string, unknown>;
+      const stdout = typeof record['stdout'] === 'string' ? record['stdout'].trim() : '';
+      const stderr = typeof record['stderr'] === 'string' ? record['stderr'].trim() : '';
+      if (stdout.length > 0 || stderr.length > 0) {
+        const sections: string[] = [];
+        if (stdout.length > 0) {
+          sections.push(`stdout:\n${stdout}`);
+        }
+        if (stderr.length > 0) {
+          sections.push(`stderr:\n${stderr}`);
+        }
+        return sections.join('\n\n');
+      }
+
+      const content = typeof record['content'] === 'string' ? record['content'].trim() : '';
+      if (content.length > 0) {
+        const status = typeof record['status'] === 'number' ? `HTTP ${record['status']} ` : '';
+        return `${status}body:\n${content}`;
+      }
+    }
+  } catch {
+    // Non-JSON tool error output; return raw text directly.
+  }
+
+  return trimmed;
+}
+
+export function formatToolOutputForModel(
   output: string,
   errorCode: string | undefined,
   errorMessage: string | undefined,
   isError: boolean,
   maxChars: number,
 ): string {
-  const baseText = isError
-    ? `[ERROR:${errorCode ?? 'EXECUTION_ERROR'}] ${errorMessage ?? output}`
-    : output;
-  if (baseText.length <= maxChars) {
-    return baseText;
+  if (isError) {
+    const header = `[ERROR:${errorCode ?? 'EXECUTION_ERROR'}] ${errorMessage ?? 'Tool execution failed'}`;
+    const detail = extractDiagnosticDetailFromOutput(output);
+    const hasDistinctDetail =
+      detail.length > 0 &&
+      (errorMessage === undefined || detail !== errorMessage.trim());
+
+    if (!hasDistinctDetail) {
+      return truncateHeadAndTail(header, maxChars, 500);
+    }
+
+    const maxDetailChars = Math.max(200, Math.min(3_000, maxChars - header.length - 1));
+    const boundedDetail = truncateHeadAndTail(detail, maxDetailChars, 500);
+    const combined = `${header}\n${boundedDetail}`;
+    return truncateHeadAndTail(combined, maxChars, 500);
+  }
+
+  if (output.length <= maxChars) {
+    return output;
   }
   const suffix = `\n...[truncated to ${maxChars} chars]`;
-  return `${baseText.slice(0, Math.max(0, maxChars - suffix.length))}${suffix}`;
+  return `${output.slice(0, Math.max(0, maxChars - suffix.length))}${suffix}`;
 }
 
 function parseFinalConclusion(rawContent: string): ParsedConclusion {
@@ -347,13 +544,15 @@ export class ApiWorkerAdapter implements WorkerAdapter {
             reason: `Run budget circuit breaker already tripped ($${activeLedger.getSpentUsd()} / $${activeLedger.getMaxTotalUsd()})`,
           };
         }
+        const estimatedReserveUsd = estimateProfileMinReserveUsd(profile);
         const ledgerCheck = activeLedger.checkTaskAttemptBudget({
           taskId: packet.taskId,
           attempt: packet.attempt,
           taskBudget: packet.budget,
-          projectedTokens: totalTokens,
-          projectedUsd: spentUsd,
-          estimatedMinReserveUsd: mode === 'before-turn' ? (profile.minReserveUsd ?? 0) : 0,
+          // Usage is debited into activeLedger in real time after every turn, so projected delta is 0.
+          projectedTokens: 0,
+          projectedUsd: 0,
+          estimatedMinReserveUsd: mode === 'before-turn' ? estimatedReserveUsd : 0,
         });
         if (!ledgerCheck.allowed) {
           return {
@@ -372,22 +571,34 @@ export class ApiWorkerAdapter implements WorkerAdapter {
         summary = 'Task execution aborted before start.';
         appendLog(`abort reason=${summary}`);
       } else {
-        // 1. Lazily connect SkillPack MCP servers if declared.
+        // 1. Lazily connect SkillPack MCP servers (reusing Run-level McpConnectionPool when provided).
+        const usingPooledMcp = ctx.mcpPool !== undefined;
         if (skillPack.mcpServers.length > 0) {
           const remainingMs = Math.max(50, deadlineMs - Date.now());
+          const fallbackMcpCwd = usingPooledMcp ? ctx.projectRoot : ctx.workingDir;
           const mcpConfigs = resolveMcpConfigsForWorkingDir(
             skillPack.mcpServers,
-            ctx.workingDir,
+            fallbackMcpCwd,
             Math.min(this.config.mcpRequestTimeoutMs, remainingMs),
           );
-          mcpManager = new McpClientManager(mcpConfigs);
-          const bindings = await mcpManager.connectAll({
-            timeoutMs: Math.min(this.config.mcpRequestTimeoutMs, remainingMs),
-            abortSignal: taskAbortController.signal,
-          });
-          appendLog(
-            `mcp connected servers=[${mcpManager.listConnectedServers().join(',')}] tools=${bindings.length}`,
-          );
+          if (ctx.mcpPool !== undefined) {
+            mcpManager = await ctx.mcpPool.acquireManager(mcpConfigs, {
+              timeoutMs: Math.min(this.config.mcpRequestTimeoutMs, remainingMs),
+              abortSignal: taskAbortController.signal,
+            });
+            appendLog(
+              `mcp acquired from pool servers=[${mcpManager.listConnectedServers().join(',')}] tools=${mcpManager.getToolDefinitions().length}`,
+            );
+          } else {
+            mcpManager = new McpClientManager(mcpConfigs);
+            const bindings = await mcpManager.connectAll({
+              timeoutMs: Math.min(this.config.mcpRequestTimeoutMs, remainingMs),
+              abortSignal: taskAbortController.signal,
+            });
+            appendLog(
+              `mcp connected servers=[${mcpManager.listConnectedServers().join(',')}] tools=${bindings.length}`,
+            );
+          }
         }
 
         // 2. Construct minimal WorkerToolbox scoped strictly to SkillPack.allowedTools & packet.writeScope.
@@ -404,7 +615,7 @@ export class ApiWorkerAdapter implements WorkerAdapter {
             Math.min(DEFAULT_COMMAND_IDLE_TIMEOUT_MS, packet.budget.idleTimeoutSec * 1_000),
           ),
           allowPrivateNetworks: this.config.allowPrivateNetworks,
-          closeMcpOnClose: true,
+          closeMcpOnClose: !usingPooledMcp,
           ...(this.commandEnv !== undefined ? { commandEnv: this.commandEnv } : {}),
           ...(this.webSearchHandler !== undefined
             ? { webSearchHandler: this.webSearchHandler }
@@ -422,14 +633,19 @@ export class ApiWorkerAdapter implements WorkerAdapter {
           maxRepeatedErrors: packet.budget.maxRepeatedErrors,
         });
 
-        const messages: LlmMessage[] = [
-          { role: 'system', content: buildSystemPrompt(skillPack, packet) },
-          { role: 'user', content: buildUserPrompt(packet) },
+        const history: TurnTaggedMessage[] = [
+          { turn: 0, message: { role: 'system', content: buildSystemPrompt(skillPack) } },
+          { turn: 0, message: { role: 'user', content: buildUserPrompt(packet) } },
         ];
+
+        const effectiveMaxTurns = Math.min(
+          100,
+          Math.max(1, skillPack.maxTurns ?? this.config.maxTurns),
+        );
 
         let completedLoop = false;
 
-        for (let turn = 1; turn <= this.config.maxTurns; turn += 1) {
+        for (let turn = 1; turn <= effectiveMaxTurns; turn += 1) {
           if (taskAbortController.signal.aborted) {
             status = 'FAILED';
             summary = hardTimedOut
@@ -459,13 +675,15 @@ export class ApiWorkerAdapter implements WorkerAdapter {
             break;
           }
 
-          appendLog(`turn=${turn} llm.chat request messages=${messages.length}`);
+          const compactedMessages = buildCompactedMessagesForTurn(history, turn);
+          appendLog(`turn=${turn} llm.chat request messages=${compactedMessages.length}`);
 
           let response: LlmChatResponse;
           try {
             response = await this.llmClient.chat({
               profile,
-              messages,
+              messages: compactedMessages,
+              promptCaching: true,
               ...(toolDefinitions.length > 0
                 ? { tools: toolDefinitions, toolChoice: 'auto' as const }
                 : {}),
@@ -502,6 +720,24 @@ export class ApiWorkerAdapter implements WorkerAdapter {
           outputTokens += response.usage.outputTokens;
           costNanoUsd += usdToNanoUsd(response.usage.costUsd);
 
+          // Real-time per-turn ledger debit so concurrent tasks immediately see in-flight spend.
+          if (activeLedger !== undefined) {
+            activeLedger.recordUsage({
+              category: 'worker',
+              taskId: packet.taskId,
+              attempt: packet.attempt,
+              modelUsed,
+              tier: packet.tier,
+              operation: `api-worker-turn-${turn}`,
+              inputTokens: response.usage.inputTokens,
+              outputTokens: response.usage.outputTokens,
+              costUsd: response.usage.costUsd,
+              durationMs: response.durationMs,
+              toolCalls: response.toolCalls.length,
+              idempotencyKey: `worker:${packet.runId}:${packet.taskId}:a${packet.attempt}:t${turn}`,
+            });
+          }
+
           appendLog(
             `turn=${turn} llm.chat ok model=${response.model} stop=${response.stopReason} in=${response.usage.inputTokens} out=${response.usage.outputTokens} usd=${response.usage.costUsd} toolCalls=${response.toolCalls.length}`,
           );
@@ -525,10 +761,13 @@ export class ApiWorkerAdapter implements WorkerAdapter {
             break;
           }
 
-          messages.push({
-            role: 'assistant',
-            content: response.content,
-            toolCalls: [...response.toolCalls],
+          history.push({
+            turn,
+            message: {
+              role: 'assistant',
+              content: response.content,
+              toolCalls: [...response.toolCalls],
+            },
           });
 
           let trippedFailure = false;
@@ -588,12 +827,15 @@ export class ApiWorkerAdapter implements WorkerAdapter {
               this.config.maxToolOutputChars,
             );
 
-            messages.push({
-              role: 'tool',
-              toolCallId: call.id,
-              name: call.name,
-              content: formattedOutput,
-              isError: toolResult.isError,
+            history.push({
+              turn,
+              message: {
+                role: 'tool',
+                toolCallId: call.id,
+                name: call.name,
+                content: formattedOutput,
+                isError: toolResult.isError,
+              },
             });
           }
 
@@ -605,7 +847,7 @@ export class ApiWorkerAdapter implements WorkerAdapter {
 
         if (!completedLoop) {
           status = 'FAILED';
-          summary = `Exceeded maximum API worker turns (${this.config.maxTurns}) without submitting final response.`;
+          summary = `Exceeded maximum API worker turns (${effectiveMaxTurns}) without submitting final response.`;
           appendLog(`halted reason=${summary}`);
         }
       }

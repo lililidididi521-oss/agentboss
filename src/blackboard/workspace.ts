@@ -268,6 +268,25 @@ function truncateArtifactBrief(brief: string): string {
   return `${output.trimEnd()}...`;
 }
 
+const WINDOWS_RETRYABLE_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const ATOMIC_RENAME_MAX_ATTEMPTS = 8;
+const SYNC_SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(delayMs: number): void {
+  if (delayMs <= 0) {
+    return;
+  }
+  Atomics.wait(SYNC_SLEEP_BUFFER, 0, 0, delayMs);
+}
+
+function getFsErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { readonly code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
 function atomicWriteBuffer(filePath: string, data: Buffer): void {
   const parentDir = path.dirname(filePath);
   mkdirSync(parentDir, { recursive: true });
@@ -278,7 +297,30 @@ function atomicWriteBuffer(filePath: string, data: Buffer): void {
 
   try {
     writeFileSync(tempPath, data);
-    renameSync(tempPath, filePath);
+    let lastRenameError: unknown;
+    for (let attempt = 1; attempt <= ATOMIC_RENAME_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        renameSync(tempPath, filePath);
+        lastRenameError = undefined;
+        break;
+      } catch (renameErr: unknown) {
+        lastRenameError = renameErr;
+        const code = getFsErrorCode(renameErr);
+        if (
+          process.platform === 'win32' &&
+          code !== undefined &&
+          WINDOWS_RETRYABLE_FS_CODES.has(code) &&
+          attempt < ATOMIC_RENAME_MAX_ATTEMPTS
+        ) {
+          sleepSyncMs(Math.min(200, 5 * 2 ** (attempt - 1)));
+          continue;
+        }
+        throw renameErr;
+      }
+    }
+    if (lastRenameError !== undefined) {
+      throw lastRenameError;
+    }
   } catch (error) {
     if (existsSync(tempPath)) {
       try {
@@ -384,6 +426,7 @@ export class RunBlackboard {
   readonly receiptsDir: string;
   readonly logsDir: string;
   readonly artifactsDir: string;
+  readonly sandboxesDir: string;
   readonly worktreesDir: string;
 
   constructor(options: RunBlackboardOptionsInput) {
@@ -399,6 +442,7 @@ export class RunBlackboard {
     this.receiptsDir = path.join(this.runDir, 'receipts');
     this.logsDir = path.join(this.runDir, 'logs');
     this.artifactsDir = path.join(this.runDir, 'artifacts');
+    this.sandboxesDir = path.join(this.runDir, 'sandboxes');
     this.worktreesDir = path.join(this.runDir, 'worktrees');
   }
 
@@ -462,6 +506,12 @@ export class RunBlackboard {
     const safeTaskId = SafeTaskIdSchema.parse(taskId);
     const safeAttempt = PositiveAttemptSchema.parse(attempt);
     return path.join(this.worktreesDir, `${safeTaskId}-a${safeAttempt}`);
+  }
+
+  getSandboxPath(taskId: string, attempt: number): string {
+    const safeTaskId = SafeTaskIdSchema.parse(taskId);
+    const safeAttempt = PositiveAttemptSchema.parse(attempt);
+    return path.join(this.sandboxesDir, `${safeTaskId}-a${safeAttempt}`);
   }
 
   toRelativePath(targetPath: string): string {

@@ -818,3 +818,46 @@ describe('Milestone 6: Mock Worker concurrent isolation integration test', () =>
     }
   });
 });
+
+describe('Audit Hardening #3: Case-insensitive FS collision, brace expansion & anti-starvation tryAcquireFair', () => {
+  it('detects case-insensitive path collisions (src/App.ts vs src/app.ts) and expands {a,b} braces', () => {
+    assert.equal(patternsOverlap('src/App.ts', 'src/app.ts', { caseInsensitive: true }), true);
+    assert.equal(patternsOverlap('src/App.ts', 'src/app.ts', { caseInsensitive: false }), false);
+    assert.equal(isPathInWriteScope('src/app.ts', ['src/App.ts'], { caseInsensitive: true }), true);
+
+    assert.equal(patternsOverlap('src/{a,b}.ts', 'src/a.ts'), true);
+    assert.equal(patternsOverlap('src/{a,b}.ts', 'src/b.ts'), true);
+    assert.equal(patternsOverlap('src/{a,b}.ts', 'src/c.ts'), false);
+    assert.equal(isPathInWriteScope('src/b.ts', ['src/{a,b}.ts']), true);
+  });
+
+  it('prevents narrow-scope tasks from starving an earlier broad-scope waiter via tryAcquireFair', () => {
+    const manager = new WriteScopeLockManager();
+    const leaseA = manager.tryAcquireFair('task-a', ['src/a.ts']);
+    assert.equal(leaseA.acquired, true);
+
+    const broadAttempt = manager.tryAcquireFair('task-broad', ['src/**']);
+    assert.equal(broadAttempt.acquired, false);
+
+    // Narrow newcomer overlaps earlier waiter task-broad -> MUST NOT jump ahead!
+    const narrowJump = manager.tryAcquireFair('task-b', ['src/b.ts']);
+    assert.equal(narrowJump.acquired, false);
+    assert.equal(narrowJump.holderTaskIds.includes('task-broad'), true);
+
+    // Disjoint task proceeds immediately in parallel.
+    const disjointAttempt = manager.tryAcquireFair('task-docs', ['docs/readme.md']);
+    assert.equal(disjointAttempt.acquired, true);
+
+    if (leaseA.acquired) {
+      leaseA.lease.release();
+    }
+    const broadRetry = manager.tryAcquireFair('task-broad', ['src/**']);
+    assert.equal(broadRetry.acquired, true);
+    if (broadRetry.acquired) {
+      broadRetry.lease.release();
+    }
+    if (disjointAttempt.acquired) {
+      disjointAttempt.lease.release();
+    }
+  });
+});

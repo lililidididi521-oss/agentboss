@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { resolveEnvTemplate } from '../config/config.js';
 import {
   JsonObjectSchema,
   LlmToolDefinitionSchema,
@@ -11,6 +13,7 @@ import { killProcessTree, NON_INTERACTIVE_ENV } from './watchdog.js';
 export const MCP_PROTOCOL_VERSION = '2024-11-05';
 export const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_MCP_GRACEFUL_SHUTDOWN_MS = 300;
+export const DEFAULT_MCP_MAX_READ_BUFFER_BYTES = 4 * 1024 * 1024;
 const MAX_STDERR_CAPTURE_BYTES = 64 * 1024;
 const MAX_TOOL_LIST_PAGES = 20;
 const POST_KILL_CLOSE_TIMEOUT_MS = 500;
@@ -96,6 +99,12 @@ export const McpServerConfigSchema = z.strictObject({
     .max(10_000)
     .default(DEFAULT_MCP_GRACEFUL_SHUTDOWN_MS),
   framing: McpFramingModeSchema.default('ndjson'),
+  maxReadBufferBytes: z
+    .number()
+    .int()
+    .min(1_024)
+    .max(64 * 1024 * 1024)
+    .default(DEFAULT_MCP_MAX_READ_BUFFER_BYTES),
   clientName: z.string().trim().min(1).max(64).default('agentboss'),
   clientVersion: z.string().trim().min(1).max(32).default('0.1.0'),
 });
@@ -195,13 +204,14 @@ function encodeRpcPayload(payload: object, framing: McpFramingMode): string {
   return `${json}\n`;
 }
 
-function buildMcpProcessEnv(
+export function buildMcpProcessEnv(
   customEnv: Readonly<Record<string, string>> | undefined,
+  sourceEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): NodeJS.ProcessEnv {
-  const merged: NodeJS.ProcessEnv = { ...process.env };
+  const merged: NodeJS.ProcessEnv = { ...sourceEnv };
   if (customEnv !== undefined) {
     for (const [key, value] of Object.entries(customEnv)) {
-      merged[key] = value;
+      merged[key] = resolveEnvTemplate(value, sourceEnv).value;
     }
   }
   for (const [key, value] of Object.entries(NON_INTERACTIVE_ENV)) {
@@ -741,7 +751,23 @@ export class McpStdioClient {
   }
 
   private handleStdoutChunk(chunk: Buffer): void {
-    if (chunk.byteLength === 0) {
+    if (chunk.byteLength === 0 || this.isClosed) {
+      return;
+    }
+    if (this.readBuffer.byteLength + chunk.byteLength > this.config.maxReadBufferBytes) {
+      const overflowBytes = this.readBuffer.byteLength + chunk.byteLength;
+      this.readBuffer = Buffer.alloc(0);
+      this.rejectAllPending(
+        new McpClientError(
+          `MCP server "${this.config.name}" stdout buffer exceeded ${this.config.maxReadBufferBytes} bytes (got ${overflowBytes} bytes without valid frame delimiter)`,
+          {
+            code: 'PROTOCOL_ERROR',
+            serverName: this.config.name,
+            stderrTail: this.getStderrTail(),
+          },
+        ),
+      );
+      void this.close();
       return;
     }
     this.readBuffer = Buffer.concat([this.readBuffer, chunk]);
@@ -903,8 +929,13 @@ export class McpClientManager {
   private readonly initialConfigs: readonly McpServerConfig[];
   private readonly clients = new Map<string, McpStdioClient>();
   private readonly bindings = new Map<string, McpToolBinding>();
+  private readonly ownsClients: boolean;
 
-  public constructor(configs: readonly McpServerConfigInput[] = []) {
+  public constructor(
+    configs: readonly McpServerConfigInput[] = [],
+    options?: { readonly ownsClients?: boolean },
+  ) {
+    this.ownsClients = options?.ownsClients ?? true;
     const parsedConfigs: McpServerConfig[] = [];
     const seenNames = new Set<string>();
     for (const rawConfig of configs) {
@@ -919,6 +950,20 @@ export class McpClientManager {
       parsedConfigs.push(parsed);
     }
     this.initialConfigs = parsedConfigs;
+  }
+
+  /**
+   * Attaches an externally managed (pooled) client and its pre-discovered tool bindings.
+   */
+  public attachPooledServer(
+    serverName: string,
+    client: McpStdioClient,
+    bindings: readonly McpToolBinding[],
+  ): void {
+    this.clients.set(serverName, client);
+    for (const binding of bindings) {
+      this.bindings.set(binding.qualifiedName, binding);
+    }
   }
 
   public async connectAll(options?: McpRequestOptions): Promise<readonly McpToolBinding[]> {
@@ -1020,6 +1065,157 @@ export class McpClientManager {
     const activeClients = Array.from(this.clients.values());
     this.clients.clear();
     this.bindings.clear();
+    if (!this.ownsClients) {
+      return;
+    }
     await Promise.allSettled(activeClients.map((client) => client.close()));
+  }
+}
+
+interface PooledMcpEntry {
+  readonly key: string;
+  readonly client: McpStdioClient;
+  readonly bindings: readonly McpToolBinding[];
+}
+
+export interface McpConnectionPoolStats {
+  readonly activeServers: number;
+  readonly hits: number;
+  readonly misses: number;
+}
+
+function computeMcpPoolKey(config: McpServerConfig): string {
+  const resolvedEnvEntries =
+    config.env !== undefined
+      ? Object.entries(config.env)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([k, v]) => [k, resolveEnvTemplate(v, process.env).value])
+      : [];
+  const canonical = JSON.stringify({
+    name: config.name,
+    command: config.command,
+    args: config.args,
+    cwd: config.cwd ?? '',
+    framing: config.framing,
+    env: resolvedEnvEntries,
+  });
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+/**
+ * Run-level MCP connection pool (Audit Hardening #5).
+ * Reuses live connected MCP stdio servers across DAG tasks and retry attempts
+ * keyed by (serverName + command + args + resolvedEnvHash + cwd), and tears down
+ * all pooled subprocess trees cleanly in Run shutdown.
+ */
+export class McpConnectionPool {
+  private readonly entries = new Map<string, PooledMcpEntry>();
+  private readonly inFlight = new Map<string, Promise<PooledMcpEntry>>();
+  private hitsCount = 0;
+  private missesCount = 0;
+  private closed = false;
+
+  public getStats(): McpConnectionPoolStats {
+    let activeServers = 0;
+    for (const entry of this.entries.values()) {
+      if (entry.client.connected && !entry.client.closed) {
+        activeServers += 1;
+      }
+    }
+    return {
+      activeServers,
+      hits: this.hitsCount,
+      misses: this.missesCount,
+    };
+  }
+
+  public async acquireManager(
+    configs: readonly McpServerConfigInput[],
+    options?: McpRequestOptions,
+  ): Promise<McpClientManager> {
+    if (this.closed) {
+      throw new McpClientError('McpConnectionPool is already closed', {
+        code: 'CLOSED',
+      });
+    }
+
+    const parsedConfigs = configs.map((raw) => McpServerConfigSchema.parse(raw));
+    const manager = new McpClientManager([], { ownsClients: false });
+
+    for (const config of parsedConfigs) {
+      const entry = await this.acquireServerEntry(config, options);
+      manager.attachPooledServer(config.name, entry.client, entry.bindings);
+    }
+    return manager;
+  }
+
+  private async acquireServerEntry(
+    config: McpServerConfig,
+    options?: McpRequestOptions,
+  ): Promise<PooledMcpEntry> {
+    const key = computeMcpPoolKey(config);
+    const existing = this.entries.get(key);
+    if (existing !== undefined && existing.client.connected && !existing.client.closed) {
+      this.hitsCount += 1;
+      return existing;
+    }
+    if (existing !== undefined) {
+      this.entries.delete(key);
+    }
+
+    const pending = this.inFlight.get(key);
+    if (pending !== undefined) {
+      this.hitsCount += 1;
+      return pending;
+    }
+
+    this.missesCount += 1;
+    const connectPromise = (async (): Promise<PooledMcpEntry> => {
+      const client = new McpStdioClient(config);
+      try {
+        await client.connect(options);
+        const tools = await client.listTools(options);
+        const bindings: McpToolBinding[] = tools.map((tool) => {
+          const definition = mcpToolToLlmDefinition(config.name, tool);
+          return {
+            qualifiedName: definition.name,
+            serverName: config.name,
+            toolName: tool.name,
+            tool,
+            definition,
+          };
+        });
+        if (this.closed) {
+          await client.close();
+          throw new McpClientError('McpConnectionPool closed during server connect', {
+            code: 'CLOSED',
+            serverName: config.name,
+          });
+        }
+        const entry: PooledMcpEntry = { key, client, bindings };
+        this.entries.set(key, entry);
+        return entry;
+      } catch (error: unknown) {
+        await client.close();
+        throw error;
+      } finally {
+        this.inFlight.delete(key);
+      }
+    })();
+
+    this.inFlight.set(key, connectPromise);
+    return connectPromise;
+  }
+
+  public async closeAll(): Promise<void> {
+    this.closed = true;
+    const inflightValues = Array.from(this.inFlight.values());
+    if (inflightValues.length > 0) {
+      await Promise.allSettled(inflightValues);
+    }
+    const activeEntries = Array.from(this.entries.values());
+    this.entries.clear();
+    this.inFlight.clear();
+    await Promise.allSettled(activeEntries.map((entry) => entry.client.close()));
   }
 }

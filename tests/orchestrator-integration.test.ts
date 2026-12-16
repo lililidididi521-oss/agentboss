@@ -1278,4 +1278,90 @@ describe('Milestone 15: 0-Token DAG Parallel Orchestrator Integration', () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('Audit Hardening #3: physically isolates task-sandbox workers, keeps failed attempts out of projectRoot, promotes verified outputs, and cleans sandbox dirs', async () => {
+    const tmpDir = createTempDir('audit-task-sandbox');
+    try {
+      mkdirSync(path.join(tmpDir, 'inputs'), { recursive: true });
+      writeFileSync(path.join(tmpDir, 'inputs', 'source.txt'), 'original-input-data\n', 'utf8');
+
+      const config = createTestConfig({ blindQaEnabled: false, maxRetries: 1 });
+      const observedWorkingDirs: string[] = [];
+
+      const worker = new MockWorkerAdapter({
+        handler: async (ctx) => {
+          observedWorkingDirs.push(ctx.workingDir);
+          // Sandbox workingDir must be isolated inside .agentboss/runs/<runId>/sandboxes/ and NOT projectRoot!
+          assert.notEqual(path.resolve(ctx.workingDir), path.resolve(tmpDir));
+          assert.match(ctx.workingDir.replaceAll('\\', '/'), /\/sandboxes\//u);
+          // Staged input file must be readable inside the sandbox!
+          assert.equal(
+            readFileSync(path.join(ctx.workingDir, 'inputs', 'source.txt'), 'utf8'),
+            'original-input-data\n',
+          );
+
+          if (ctx.packet.attempt === 1) {
+            // Attempt 1 writes an empty file -> Gate 1 fails; projectRoot must remain untouched!
+            return {
+              status: 'SUBMITTED',
+              files: { 'out/sandbox-result.txt': '   ' },
+              summary: 'Blank attempt 1',
+            };
+          }
+
+          return {
+            status: 'SUBMITTED',
+            files: { 'out/sandbox-result.txt': 'verified-sandbox-output\n' },
+            summary: 'Clean attempt 2',
+          };
+        },
+      });
+
+      const orchestrator = new DeterministicOrchestrator({
+        projectRoot: tmpDir,
+        config,
+        adapters: [worker],
+        scriptGate: new ScriptGateVerifier(),
+        skillPacks: {
+          'sandbox-pack': createSkillPack({
+            id: 'sandbox-pack',
+            isolation: 'task-sandbox',
+            blindQaEnabled: false,
+          }),
+        },
+      });
+
+      const plan: DagPlanInput = {
+        goal: 'Verify real physical task-sandbox isolation',
+        tasks: [
+          {
+            id: 'isolated-task',
+            title: 'Isolated Sandbox Task',
+            goal: 'Process input inside sandbox and emit verified output',
+            skillPack: 'sandbox-pack',
+            engine: 'mock',
+            isolation: 'task-sandbox',
+            inputs: [{ path: 'inputs/source.txt', summary: 'Source input', readOnly: true }],
+            expectedOutputs: [{ path: 'out/sandbox-result.txt', format: 'text' }],
+            writeScope: ['out/**'],
+            acceptanceCriteria: ['out/sandbox-result.txt contains verified output'],
+          },
+        ],
+      };
+
+      const result = await orchestrator.runPlan(plan, { runId: 'run-sandbox-iso' });
+      assert.equal(result.status, 'COMPLETED');
+      assert.equal(observedWorkingDirs.length, 2);
+      assert.equal(
+        readFileSync(path.join(tmpDir, 'out', 'sandbox-result.txt'), 'utf8'),
+        'verified-sandbox-output\n',
+      );
+      // All sandbox directories must be completely cleaned up in finally!
+      for (const dir of observedWorkingDirs) {
+        assert.equal(existsSync(dir), false, `Sandbox dir leaked: ${dir}`);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

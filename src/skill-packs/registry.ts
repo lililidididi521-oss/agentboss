@@ -12,11 +12,13 @@ import {
 import {
   IsolationModeSchema,
   ScriptCheckRuleSchema,
+  TaskBudgetOverrideSchema,
   WorkerEngineSchema,
   WorkerTierSchema,
 } from '../types/protocol.js';
 import {
   MAX_SKILL_INSTRUCTIONS_CHARS,
+  SkillPackBlindQaPolicySchema,
   SkillPackSpecSchema,
   type SkillPackSpec,
   type SkillPackSpecInput,
@@ -121,12 +123,16 @@ export const SkillPackYamlSchema = z.strictObject({
   version: z.string().trim().min(1).max(32).default('1.0.0'),
   defaultTier: WorkerTierSchema.default('tier-1'),
   defaultEngine: WorkerEngineSchema.default('api'),
+  defaultCliPreset: z.string().trim().min(1).max(64).optional(),
   isolation: IsolationModeSchema.default('task-sandbox'),
   allowedTools: z.array(BuiltInToolNameSchema).readonly().default([]),
   mcpServers: z.array(McpServerConfigSchema).readonly().default([]),
   scriptChecks: z.array(ScriptCheckRuleSchema).max(16).readonly().default([]),
   blindQaChecklist: z.array(z.string().trim().min(1).max(200)).max(12).readonly().default([]),
+  blindQa: SkillPackBlindQaPolicySchema.optional(),
   maxRetries: z.number().int().min(0).max(5).default(2),
+  maxTurns: z.number().int().min(1).max(100).optional(),
+  budgetOverride: TaskBudgetOverrideSchema.optional(),
   blindQaEnabled: z.boolean().default(true),
 });
 

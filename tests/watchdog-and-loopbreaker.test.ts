@@ -588,3 +588,94 @@ describe('Milestone 8: Mock Worker integration with Watchdog + LoopBreaker', () 
     }
   });
 });
+
+describe('Audit Hardening #4: Debounced prompt detection, extended TUI prompts & anti-spinner idle guard', () => {
+  it('does NOT falsely kill healthy test or diff output mentioning [y/N] or Press any key mid-output', async () => {
+    const healthyOutputScript = [
+      'process.stdout.write("✔ kills processes when [y/N] or Press any key appears\\n");',
+      'setTimeout(() => {',
+      '  process.stdout.write("diff --git a/src/watchdog.ts b/src/watchdog.ts\\n+  /[y/N]/,\\n");',
+      '  process.stdout.write("All 18 tests passed.\\n");',
+      '}, 40);',
+    ].join('\n');
+
+    const result = await runGuardedProcess({
+      command: process.execPath,
+      args: ['-e', healthyOutputScript],
+      timeoutMs: 5_000,
+      idleTimeoutMs: 2_000,
+      detectInteractivePrompts: true,
+    });
+
+    assert.equal(result.ok, true);
+    assert.equal(result.terminationReason, 'EXITED');
+    assert.equal(result.interactivePromptDetected, false);
+    assert.match(result.stdout, /All 18 tests passed\./u);
+  });
+
+  it('catches modern CLI/TUI prompts (npx (y), ssh fingerprint, Inquirer ❯ 1. Yes, Do you want to proceed?) after debounce silence', async () => {
+    const scenarios = [
+      {
+        label: 'npx Ok to proceed? (y)',
+        script: 'process.stdout.write("Need to install the following packages:\\nOk to proceed? (y) "); setInterval(() => {}, 1000);',
+      },
+      {
+        label: 'ssh fingerprint prompt',
+        script: 'process.stderr.write("Are you sure you want to continue connecting (yes/no/[fingerprint])? "); setInterval(() => {}, 1000);',
+      },
+      {
+        label: 'TUI selector ❯ 1. Yes',
+        script: 'process.stdout.write("Do you want to proceed?\\n❯ 1. Yes\\n  2. No\\n"); setInterval(() => {}, 1000);',
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const result = await runGuardedProcess({
+        command: process.execPath,
+        args: ['-e', scenario.script],
+        timeoutMs: 8_000,
+        idleTimeoutMs: 8_000,
+        promptDebounceMs: 250,
+      });
+
+      assert.equal(result.ok, false, `Expected failure for ${scenario.label}`);
+      assert.equal(
+        result.terminationReason,
+        'INTERACTIVE_PROMPT',
+        `Expected INTERACTIVE_PROMPT for ${scenario.label}, got ${result.terminationReason}`,
+      );
+      assert.equal(result.interactivePromptDetected, true);
+      assert.equal(result.killed, true);
+    }
+  });
+
+  it('does NOT reset idle timeout on Braille spinners, dot ticks, or identical repeated Retrying lines', async () => {
+    const spinnerResult = await runGuardedProcess({
+      command: process.execPath,
+      args: [
+        '-e',
+        'const frames = ["⠋", "⠙", "⠹", "⠸"]; let i = 0; setInterval(() => { process.stdout.write("\\r" + frames[i++ % frames.length] + " Waiting for server..."); }, 60);',
+      ],
+      timeoutMs: 6_000,
+      idleTimeoutMs: 350,
+    });
+
+    assert.equal(spinnerResult.ok, false);
+    assert.equal(spinnerResult.terminationReason, 'IDLE_TIMEOUT');
+    assert.equal(spinnerResult.idleTimedOut, true);
+
+    const retryLoopResult = await runGuardedProcess({
+      command: process.execPath,
+      args: [
+        '-e',
+        'setInterval(() => { process.stdout.write("Retrying...\\n"); }, 60);',
+      ],
+      timeoutMs: 6_000,
+      idleTimeoutMs: 350,
+    });
+
+    assert.equal(retryLoopResult.ok, false);
+    assert.equal(retryLoopResult.terminationReason, 'IDLE_TIMEOUT');
+    assert.equal(retryLoopResult.idleTimedOut, true);
+  });
+});

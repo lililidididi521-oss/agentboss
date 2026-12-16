@@ -143,6 +143,7 @@ describe('Milestone 17: Extended Domain Skill Packs (tabular-data-cleaning & vir
         assert.equal(tabular.defaultEngine, 'api');
         assert.equal(tabular.isolation, 'task-sandbox');
         assert.equal(tabular.blindQaEnabled, true);
+        assert.ok(tabular.scriptChecks.length >= 2, 'tabular-data-cleaning must ship real Gate 1 scriptChecks');
         assert.deepEqual(
           [...tabular.allowedTools],
           ['read_file', 'write_file', 'list_dir', 'run_command'],
@@ -158,6 +159,7 @@ describe('Milestone 17: Extended Domain Skill Packs (tabular-data-cleaning & vir
         assert.equal(viral.defaultEngine, 'api');
         assert.equal(viral.isolation, 'task-sandbox');
         assert.equal(viral.blindQaEnabled, true);
+        assert.ok(viral.scriptChecks.length >= 2, 'viral-content-pipeline must ship real Gate 1 scriptChecks');
         assert.deepEqual(
           [...viral.allowedTools],
           ['read_file', 'write_file', 'list_dir', 'web_search'],
@@ -618,15 +620,15 @@ describe('Milestone 17: Extended Domain Skill Packs (tabular-data-cleaning & vir
                     '# Video Script: Multi-Agent Orchestration',
                     '',
                     '## [HOOK] [00:00-00:03]',
-                    'In this fast-paced ever-evolving digital era, it is widely known that AI agents are transformative.',
+                    'In this ever-evolving digital era, it is widely believed that AI agents are transformative.',
                     '',
                     '## [SCENE 1] [00:03-00:25]',
                     'Visual: Generic laptop typing stock footage.',
-                    'Voiceover: As everyone knows, in conclusion, token efficiency is worth exploring deeply for modern teams.',
+                    'Voiceover: In conclusion, token efficiency is worth exploring deeply for modern teams.',
                     '',
                     '## [SCENE 2] [00:25-00:50]',
                     'Visual: Flowchart fade-in.',
-                    'Voiceover: Furthermore, needless to say, better architecture empowers seamless synergy across workflows.',
+                    'Voiceover: Furthermore, needless to say, better architecture empowers modern productivity across workflows.',
                     '',
                     '## [CTA] [00:50-00:60]',
                     'Visual: Subscribe button.',
@@ -977,7 +979,7 @@ describe('Milestone 17: Extended Domain Skill Packs (tabular-data-cleaning & vir
             status: 'SUBMITTED',
             files: {
               'artifacts/script/fluff.md':
-                '## [HOOK] [00:00-00:03]\nIn conclusion, as everyone knows, generic AI fluff forever.\n',
+                '## [HOOK] [00:00-00:03]\nToday we are going to talk broadly about general software concepts with a very slow, unfocused opening and zero concrete numbers.\n',
             },
             summary: 'Submitted fluff draft.',
             metrics: { inputTokens: 100, outputTokens: 60, costUsd: 0.002 },

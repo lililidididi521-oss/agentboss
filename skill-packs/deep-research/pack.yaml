@@ -12,7 +12,13 @@ allowedTools:
   - web_search
   - web_fetch
 mcpServers: []
-scriptChecks: []
+scriptChecks:
+  - type: min_bytes
+    target: '@format:markdown'
+    minBytes: 120
+  - type: urls_alive
+    target: '@format:markdown'
+    minUrls: 0
 blindQaChecklist:
   - Every factual claim, metric, or date is backed by an explicit, traceable HTTP(S) source URL.
   - Zero fabricated citations, dead links, or unsupported extrapolations beyond verified sources.
