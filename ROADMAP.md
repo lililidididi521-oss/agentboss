@@ -1,7 +1,7 @@
 # AgentBoss 原子闯关开发地图（ROADMAP.md）
 
 > **使用规则**：严格按里程碑顺序推进，遵循 `AGENTS.md` 四大最高铁律（TDD 测试先行 → 零假货零空壳 → 严格类型与零警告 → 每关实时更新本文件并规范 `git commit`）。
-> **当前进度**：`15 / 18`（已完成 Milestone 1–15，待启动 Milestone 16）
+> **当前进度**：`16 / 18`（已完成 Milestone 1–16，待启动 Milestone 17）
 
 ---
 
@@ -98,7 +98,7 @@
 
 ## Phase 5：Skill Pack 生态、4 大跨界工种卡带与终端看板
 
-### [ ] 待完成 · Milestone 16：`Skill Pack` 插拔注册表 + 软件工程 & 深度调研卡带
+### [x] 已完成 · Milestone 16：`Skill Pack` 插拔注册表 + 软件工程 & 深度调研卡带
 - **目标**：实现三级目录热发现注册表（内置/项目级/用户配置），并交付内置卡带 ① `software-engineering`（Git Worktree + 单测 + 盲审）与 ② `deep-research`（Task Sandbox + 外链存活核验 + 反幻觉盲审）。
 - **交付范围**：`src/skill-packs/registry.ts`、`skill-packs/software-engineering/`、`skill-packs/deep-research/`、`tests/skill-packs-core.test.ts`。
 - **TDD 验收标准**：验证热发现与同名覆盖优先级、`SKILL.md` 长度上限校验，以及两张卡带在 Mock Worker + 双闸门下的完整端到端跑通。

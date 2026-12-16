@@ -1,0 +1,23 @@
+id: software-engineering
+name: Software Engineering & Code Patching
+description: Implements scoped code changes, bug fixes, and unit tests inside isolated Git worktrees with deterministic test gates and zero-placeholder blind diff audits.
+version: 1.0.0
+defaultTier: tier-1
+defaultEngine: api
+isolation: git-worktree
+allowedTools:
+  - read_file
+  - write_file
+  - edit_file
+  - list_dir
+  - run_command
+mcpServers: []
+scriptChecks: []
+blindQaChecklist:
+  - Diff and modified files contain zero TODO, FIXME, HACK, or placeholder stubs.
+  - No empty function bodies, fake hardcoded return values, or silent empty catch blocks.
+  - All edge cases, invalid inputs, and error paths are handled cleanly with strict typing.
+  - Spawned child processes, timers, handles, and temporary files are reliably cleaned up.
+  - Changes stay strictly within declared writeScope and satisfy every acceptance criterion.
+maxRetries: 2
+blindQaEnabled: true

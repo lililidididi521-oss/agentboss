@@ -1,0 +1,23 @@
+id: deep-research
+name: Deep Research & Source Verification
+description: Conducts scoped web research inside an isolated task sandbox, producing structured markdown reports with live primary HTTP(S) citations and anti-hallucination blind audits.
+version: 1.0.0
+defaultTier: tier-1
+defaultEngine: api
+isolation: task-sandbox
+allowedTools:
+  - read_file
+  - write_file
+  - list_dir
+  - web_search
+  - web_fetch
+mcpServers: []
+scriptChecks: []
+blindQaChecklist:
+  - Every factual claim, metric, or date is backed by an explicit, traceable HTTP(S) source URL.
+  - Zero fabricated citations, dead links, or unsupported extrapolations beyond verified sources.
+  - Conflicting evidence, scope boundaries, and data limitations are stated explicitly.
+  - Report structure is objective, concise, well-organized, and directly answers the research goal.
+  - All expected outputs satisfy every acceptance criterion without filler or speculative fluff.
+maxRetries: 2
+blindQaEnabled: true
